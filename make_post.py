@@ -162,6 +162,8 @@ TITLES_ONLY_SCHEMA: dict[str, Any] = {
 TITLE_CANDIDATES_SEPARATOR = "----------"
 LATEST_JSON_NAME = "latest.json"
 CHANGES_PREFIX = "바뀐 곳:"
+RESEARCH_PREFIX = "자료조사:"
+MAX_RESEARCH_SOURCES = 8
 
 
 # ---------------------------------------------------------------------------
@@ -226,6 +228,7 @@ def build_prompt(
     topic: str,
     notes: str | None,
     blog_posts: list[dict[str, str]] | None = None,
+    research: dict[str, Any] | None = None,
 ) -> str:
     if notes and notes.strip():
         notes_block = f"참고 메모:\n{notes.strip()}\n"
@@ -241,6 +244,7 @@ def build_prompt(
         prompt = header + "\n" + template
     if EMPHASIS_DESCRIPTION not in prompt:
         prompt += "\n" + EMPHASIS_DESCRIPTION + "\n"
+    prompt += research_block(research, has_notes=bool(notes_block))
     if blog_posts:
         lines = ["[함께 보면 좋은 글 후보 목록]"]
         for i, post in enumerate(blog_posts, 1):
@@ -256,6 +260,99 @@ def build_prompt(
             "related_posts는 빈 배열로 둔다.\n"
         )
     return prompt
+
+# ---------------------------------------------------------------------------
+# 자료조사 (Gemini + Google 검색)
+# ---------------------------------------------------------------------------
+
+RESEARCH_INSTRUCTIONS = """너는 네이버 블로그 글을 쓰기 전에 자료를 조사하는 조사원이다.
+Google 검색으로 아래 주제를 조사하고, 블로그 글에 쓸 사실만 정리한다.
+
+[조사할 것]
+- 독자가 이 주제로 검색할 때 알고 싶은 것: 대상·자격, 신청 방법과 절차, 일정·기간, 필요한 서류, 비용·한도, 자주 하는 실수와 예외.
+- 메모가 있으면 메모 내용이 맞는지 확인하고, 메모에 빠진 정보를 찾아 채운다.
+- 지역·학교·기관마다 다른 내용은 "기관마다 다름"이라고 밝히고 공통 기준과 확인할 곳을 적는다.
+- 가능하면 정부·교육청·공공기관 등 공식 출처를 우선한다. 최신 연도 기준으로 정리한다.
+
+[출력 형식 - 일반 텍스트]
+- 주제별 소제목 한 줄, 그 아래 한 줄에 사실 하나씩 짧게.
+- 숫자·날짜·금액·서류 이름은 구체적으로.
+- 출처끼리 다르거나 확실하지 않은 내용은 줄 끝에 (불확실)을 붙인다.
+- 메모와 다른 내용이 있으면 마지막에 "[메모와 다른 점]" 소제목으로 따로 적는다.
+- 블로그 문체로 쓰지 말고 사실만. 의견·경험담은 쓰지 않는다.
+"""
+
+
+def build_research_prompt(topic: str, notes: str | None) -> str:
+    prompt = RESEARCH_INSTRUCTIONS + f"\n주제: {topic.strip()}\n"
+    if notes and notes.strip():
+        prompt += f"\n글쓴이 메모(글쓴이가 직접 겪거나 아는 내용):\n{notes.strip()}\n"
+    return prompt
+
+
+def _extract_grounding_sources(response: Any) -> list[dict[str, str]]:
+    """응답의 grounding_metadata에서 검색 출처(title/url)를 뽑습니다."""
+    sources: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for cand in getattr(response, "candidates", None) or []:
+        meta = getattr(cand, "grounding_metadata", None)
+        for chunk in getattr(meta, "grounding_chunks", None) or []:
+            web = getattr(chunk, "web", None)
+            url = str(getattr(web, "uri", "") or "").strip()
+            title = str(getattr(web, "title", "") or "").strip()
+            if url and url not in seen:
+                seen.add(url)
+                sources.append({"title": title or url, "url": url})
+    return sources[:MAX_RESEARCH_SOURCES]
+
+
+def research_topic(
+    topic: str,
+    notes: str | None,
+    *,
+    model: str,
+    api_key: str,
+) -> dict[str, Any]:
+    """Google 검색 그라운딩으로 주제를 조사해 {"summary", "sources"}를 반환합니다."""
+    from google import genai
+    from google.genai import types
+
+    client = genai.Client(api_key=api_key)
+    response = client.models.generate_content(
+        model=model,
+        contents=build_research_prompt(topic, notes),
+        config=types.GenerateContentConfig(
+            tools=[types.Tool(google_search=types.GoogleSearch())],
+        ),
+    )
+    summary = (getattr(response, "text", None) or "").strip()
+    if not summary:
+        raise ValueError("자료조사 응답이 비어 있습니다.")
+    return {"summary": summary, "sources": _extract_grounding_sources(response)}
+
+
+def research_block(research: dict[str, Any] | None, *, has_notes: bool) -> str:
+    """초안 프롬프트에 붙일 자료조사 블록."""
+    summary = str((research or {}).get("summary") or "").strip()
+    if not summary:
+        if has_notes:
+            return (
+                "\n자료조사 결과가 없다. 메모에 없는 정보는 일반적으로 알려진 사실만 "
+                "짧게 보충하고, 확실하지 않으면 [확인 필요]를 붙인다.\n"
+            )
+        return ""
+    return (
+        "\n[자료조사 결과 - 웹 검색으로 모은 사실]\n"
+        f"{summary}\n"
+        "[자료조사 결과 사용 규칙]\n"
+        "- 메모는 글쓴이의 경험과 현장 정보다. 메모 내용은 빠짐없이 살리고, 경험은 메모에 있는 것만 쓴다.\n"
+        "- 메모만 옮겨 적지 않는다. 자료조사 결과로 메모에 없는 정보(대상, 절차, 일정, 서류, 주의할 점 등)를 채워 "
+        "검색한 독자가 이 글 하나로 답을 얻게 한다.\n"
+        "- 메모와 자료조사가 다르면 메모를 따르되, 차이가 크면 해당 문장 끝에 [확인 필요]를 붙인다.\n"
+        "- (불확실)로 표시된 내용은 단정하지 말고 [확인 필요]를 붙인다.\n"
+        "- 출처 이름·URL은 본문에 쓰지 않는다.\n"
+    )
+
 
 
 def fetch_blog_posts(
@@ -484,10 +581,11 @@ def build_revise_prompt(
     request: str,
     titles_only: bool = False,
     blog_posts: list[dict[str, str]] | None = None,
+    research: dict[str, Any] | None = None,
 ) -> str:
     """모드 프롬프트 규칙 + 원본 JSON + 수정 요청으로 수정용 프롬프트를 만듭니다."""
     base = build_prompt(
-        prompt_template, topic, notes, blog_posts=blog_posts
+        prompt_template, topic, notes, blog_posts=blog_posts, research=research
     )
     draft_json = json.dumps(draft, ensure_ascii=False, indent=2)
     quoted = extract_quoted_phrases(request)
@@ -572,10 +670,13 @@ def generate_draft(
     prompt_template: str,
     api_key: str,
     blog_posts: list[dict[str, str]] | None = None,
+    research: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Gemini에 structured JSON 초안을 요청하고 dict로 반환합니다."""
     posts = blog_posts if blog_posts is not None else []
-    prompt = build_prompt(prompt_template, topic, notes, blog_posts=posts)
+    prompt = build_prompt(
+        prompt_template, topic, notes, blog_posts=posts, research=research
+    )
     data = _generate_json(
         prompt, model=model, api_key=api_key, schema=POST_SCHEMA
     )
@@ -600,6 +701,7 @@ def revise_draft(
     original = normalize_draft(latest.get("draft") or latest)
 
     posts = blog_posts if blog_posts is not None else fetch_blog_posts()
+    research = latest.get("research") if isinstance(latest.get("research"), dict) else None
     prompt = build_revise_prompt(
         prompt_template,
         topic=topic or original["title"],
@@ -608,6 +710,7 @@ def revise_draft(
         request=request,
         titles_only=titles_only,
         blog_posts=posts,
+        research=research,
     )
     schema = TITLES_ONLY_SCHEMA if titles_only else REVISE_SCHEMA
     data = _generate_json(prompt, model=model, api_key=api_key, schema=schema)
@@ -844,6 +947,7 @@ def generate_draft_with_retry(
     prompt_template: str,
     api_key: str,
     blog_posts: list[dict[str, str]] | None = None,
+    research: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], str]:
     """초안 생성. 모델 목록 폴백/재시도 후 (draft, used_model)을 반환합니다."""
     return call_with_model_fallback(
@@ -856,8 +960,35 @@ def generate_draft_with_retry(
             prompt_template=prompt_template,
             api_key=api_key,
             blog_posts=blog_posts,
+            research=research,
         ),
     )
+
+
+def research_with_fallback(
+    topic: str,
+    notes: str | None,
+    *,
+    models: list[str],
+    api_key: str,
+) -> dict[str, Any] | None:
+    """자료조사. 모든 모델이 실패하면 경고만 남기고 None (초안 생성은 계속)."""
+    try:
+        research, used_model = call_with_model_fallback(
+            "자료조사",
+            models,
+            lambda model: research_topic(
+                topic, notes, model=model, api_key=api_key
+            ),
+        )
+    except Exception as exc:  # noqa: BLE001 — 자료조사는 실패해도 진행
+        print(
+            f"경고: 자료조사에 실패해 메모만으로 초안을 만듭니다: {exc}",
+            file=sys.stderr,
+        )
+        return None
+    research["model"] = used_model
+    return research
 
 
 def revise_draft_with_retry(
@@ -969,6 +1100,7 @@ def render_post(
     *,
     changes_summary: str | None = None,
     model_used: str | None = None,
+    research: dict[str, Any] | None = None,
 ) -> str:
     """JSON 초안 + style.yaml → 붙여넣기용 일반 텍스트.
 
@@ -1066,6 +1198,14 @@ def render_post(
     model_name = (model_used or "").strip()
     if model_name:
         header_parts.append(f"{MODEL_PREFIX} {model_name}")
+    if research is not None:
+        sources = research.get("sources") or []
+        if research.get("summary"):
+            header_parts.append(f"{RESEARCH_PREFIX} 웹 검색 반영 (출처 {len(sources)}개)")
+            for src in sources:
+                header_parts.append(f"  - {src.get('title', '')} {src.get('url', '')}".rstrip())
+        else:
+            header_parts.append(f"{RESEARCH_PREFIX} 실패 - 메모만 사용")
     if header_parts:
         header_parts.append("")
     summary = (changes_summary or "").strip()
@@ -1213,6 +1353,7 @@ def save_latest(
     text_path: Path | None = None,
     changes_summary: str | None = None,
     model_used: str | None = None,
+    research: dict[str, Any] | None = None,
 ) -> Path:
     """가장 최근 글 JSON을 drafts/latest.json에 저장합니다."""
     payload: dict[str, Any] = {
@@ -1227,6 +1368,8 @@ def save_latest(
         payload["changes_summary"] = changes_summary
     if model_used:
         payload["model"] = model_used
+    if research:
+        payload["research"] = research
     path = latest_json_path(out_dir)
     path.write_text(
         json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
@@ -1282,6 +1425,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--notes-text",
         default=None,
         help="참고 메모 문자열 (--notes와 함께 쓸 수 없음)",
+    )
+    parser.add_argument(
+        "--no-research",
+        action="store_true",
+        help="웹 검색 자료조사 단계를 건너뜀 (새 글일 때)",
     )
     parser.add_argument(
         "--revise",
@@ -1342,6 +1490,7 @@ def main(argv: list[str] | None = None) -> int:
     out_dir: Path = args.out_dir
     changes_summary: str | None = None
     model_used: str | None = None
+    research: dict[str, Any] | None = None
     version = 1
 
     try:
@@ -1365,6 +1514,8 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         topic = str(latest.get("topic") or "")
         notes = latest.get("notes") if isinstance(latest.get("notes"), str) else None
+        if isinstance(latest.get("research"), dict):
+            research = latest["research"]
         try:
             prev_version = int(latest.get("version") or 1)
         except (TypeError, ValueError):
@@ -1430,6 +1581,12 @@ def main(argv: list[str] | None = None) -> int:
             return 1
 
         blog_posts = fetch_blog_posts()
+        research_attempted = not args.no_research
+        if research_attempted:
+            print("자료조사 중 (Google 검색)...", file=sys.stderr)
+            research = research_with_fallback(
+                topic, notes, models=models, api_key=api_key
+            )
         try:
             draft, model_used = generate_draft_with_retry(
                 topic,
@@ -1438,8 +1595,14 @@ def main(argv: list[str] | None = None) -> int:
                 prompt_template=prompt_template,
                 api_key=api_key,
                 blog_posts=blog_posts,
+                research=research,
             )
-            text = render_post(draft, style, model_used=model_used)
+            text = render_post(
+                draft,
+                style,
+                model_used=model_used,
+                research=(research or {}) if research_attempted else None,
+            )
             html = render_post_html(draft, style)
         except Exception as exc:  # noqa: BLE001
             print(f"오류: {exc}", file=sys.stderr)
@@ -1469,6 +1632,7 @@ def main(argv: list[str] | None = None) -> int:
             text_path=path,
             changes_summary=changes_summary,
             model_used=model_used,
+            research=research,
         )
     except OSError as exc:
         print(f"오류: 결과 파일을 저장할 수 없습니다: {exc}", file=sys.stderr)
