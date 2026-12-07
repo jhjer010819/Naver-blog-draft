@@ -32,6 +32,7 @@ DEFAULT_MODE = "search"
 BLOG_RSS_URL = "https://rss.blog.naver.com/life_note26.xml"
 RELATED_SECTION_TITLE = "👇 함께보면 좋은글"
 LINKS_TXT_NAME = "links.txt"
+PREVIEW_HTML_NAME = "preview.html"
 HIGHLIGHT_STYLE = "background-color:#fff59d;"
 HTML_BLANK = "<p><br></p>"
 BOARD_PREFIX = "게시판:"
@@ -333,6 +334,37 @@ def format_links_txt(related_posts: list[dict[str, str]]) -> str:
 def write_links_txt(out_dir: Path, related_posts: list[dict[str, str]]) -> Path:
     path = out_dir / LINKS_TXT_NAME
     path.write_text(format_links_txt(related_posts), encoding="utf-8")
+    return path
+
+
+def render_preview_html(fragment: str, *, title: str = "미리보기") -> str:
+    """브라우저에서 볼 수 있게 HTML 조각을 감싼 preview 문서."""
+    safe_title = html_escape_text(title.strip() or "미리보기")
+    body = fragment.strip()
+    return (
+        "<!DOCTYPE html>\n"
+        '<html lang="ko">\n'
+        "<head>\n"
+        '<meta charset="utf-8">\n'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+        f"<title>{safe_title}</title>\n"
+        "<style>\n"
+        "body{font-family:sans-serif;max-width:720px;margin:2rem auto;"
+        "padding:0 1rem;line-height:1.7;color:#222;}\n"
+        "</style>\n"
+        "</head>\n"
+        "<body>\n"
+        f"{body}\n"
+        "</body>\n"
+        "</html>\n"
+    )
+
+
+def write_preview_html(out_dir: Path, fragment: str, *, title: str) -> Path:
+    path = out_dir / PREVIEW_HTML_NAME
+    path.write_text(
+        render_preview_html(fragment, title=title), encoding="utf-8"
+    )
     return path
 
 
@@ -1231,6 +1263,9 @@ def main(argv: list[str] | None = None) -> int:
         path.write_text(text, encoding="utf-8")
         html_path = path.with_suffix(".html")
         html_path.write_text(html, encoding="utf-8")
+        preview_path = write_preview_html(
+            out_dir, html, title=draft.get("title") or "미리보기"
+        )
         links_path = write_links_txt(
             out_dir, draft.get("related_posts") or []
         )
@@ -1254,6 +1289,7 @@ def main(argv: list[str] | None = None) -> int:
         sys.stdout.write("\n")
     print(f"\n저장됨: {path}", file=sys.stderr)
     print(f"html: {html_path}", file=sys.stderr)
+    print(f"preview: {preview_path}", file=sys.stderr)
     print(f"links: {links_path}", file=sys.stderr)
     print(f"latest: {latest_json_path(out_dir)}", file=sys.stderr)
     return 0

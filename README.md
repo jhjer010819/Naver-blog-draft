@@ -1,6 +1,6 @@
 # 네이버 블로그 초안 생성기
 
-주제(와 선택적 메모)를 넣으면 Gemini API로 JSON 초안을 받고, `style.yaml` 규칙을 코드로 적용해 **네이버 스마트에디터에 그대로 붙여넣을 수 있는 일반 텍스트**를 만듭니다.
+주제(와 선택적 메모)를 넣으면 Gemini API로 JSON 초안을 받고, `style.yaml` 규칙을 코드로 적용해 **네이버 스마트에디터에 그대로 붙여넣을 수 있는 일반 텍스트·HTML**을 만듭니다.
 
 ## 설치
 
@@ -20,12 +20,60 @@ export GEMINI_API_KEY="your-api-key"   # Windows PowerShell: $env:GEMINI_API_KEY
 
 키는 [Google AI Studio](https://aistudio.google.com/apikey)에서 발급할 수 있습니다.
 
-## 실행
+GitHub Actions로 실행할 때는 저장소 **Settings → Secrets and variables → Actions**에 `GEMINI_API_KEY` Secret을 추가하세요.
+
+## GitHub Actions로 실행
+
+워크플로 `.github/workflows/draft.yml`은 **수동 실행(`workflow_dispatch`) 전용**입니다. `drafts/` 커밋이 푸시되어도 다시 돌지 않습니다.
+
+### 웹에서
+
+1. 저장소 **Actions** 탭 → **Draft blog post**
+2. **Run workflow**
+3. 입력값 예시
+   - `action`: `new` / `revise` / `titles`
+   - `mode`: `home` 또는 `search` (`new`일 때)
+   - `topic`: 주제 (`new`일 때)
+   - `notes`: 메모 (선택)
+   - `request`: 수정 요청 (`revise` / `titles`일 때)
+4. 실행이 끝나면 Job Summary에서 txt 전체 확인, `main`의 `drafts/`에 결과가 커밋됩니다.
+
+### CLI (`gh`)
+
+```bash
+# 새 글
+gh workflow run draft.yml \
+  -f action=new \
+  -f mode=home \
+  -f topic='주말 브런치 집에서 만들기' \
+  -f notes='냉장고에 사워도우와 달걀'
+
+# 최근 글 수정
+gh workflow run draft.yml \
+  -f action=revise \
+  -f request='도입을 더 짧게'
+
+# 제목 후보만
+gh workflow run draft.yml \
+  -f action=titles \
+  -f request='더 입말스럽게'
+```
+
+실행 상태 확인:
+
+```bash
+gh run list --workflow=draft.yml
+gh run view --log
+```
+
+## 로컬 실행
 
 ```bash
 python make_post.py "주말 브런치 집에서 만들기"                  # 기본: --mode search
-python make_post.py "주말 브런치" --mode search --notes notes.txt
+python make_post.py "주말 브런치" --mode search --notes-text "메모"
 python make_post.py "주말 브런치" --mode home --out-dir ./drafts
+python make_post.py --revise "도입을 짧게"
+python make_post.py --revise "더 입말스럽게" --titles-only
 ```
 
 | 모드 | 용도 | 프롬프트 |
@@ -33,34 +81,30 @@ python make_post.py "주말 브런치" --mode home --out-dir ./drafts
 | `search` (기본) | 검색 유입 | `prompt_search.txt` |
 | `home` | 홈·이웃 피드 | `prompt_home.txt` |
 
-결과는 `drafts/YYYYMMDD-{mode}-제목일부.txt`에 저장되고, 같은 내용이 stdout에도 출력됩니다.
+공통 말투는 `style_voice.txt`이고, 요청 시 `style_voice` + 모드 프롬프트 순으로 합칩니다.
+
+결과는 `drafts/`에 저장됩니다.
+
+| 파일 | 내용 |
+|------|------|
+| `YYYYMMDD-{mode}-제목.txt` | 게시판·제목 후보·본문 텍스트 |
+| `YYYYMMDD-{mode}-제목.html` | 에디터 붙여넣기용 HTML 조각 |
+| `preview.html` | 브라우저 미리보기(최신) |
+| `links.txt` | 함께 볼 글 URL (한 줄씩) |
+| `latest.json` | 최근 글 JSON (수정용) |
 
 ## 설정 파일
 
 | 파일 | 역할 |
 |------|------|
 | `config.yaml` | Gemini 모델 이름 (`model`) |
-| `prompt_search.txt` / `prompt_home.txt` | 모드별 말투·분량·금지사항 (`{topic}`, `{notes_block}`) |
-| `style.yaml` | 문단·소제목 간격·이미지 표시 (소제목/Q&A 기호는 추가하지 않음) |
-
-AI가 만든 JSON 구조:
-
-```json
-{
-  "title": "...",
-  "intro": "...",
-  "sections": [
-    { "heading": "...", "paragraphs": ["..."], "bullets": ["..."] }
-  ],
-  "outro": "..."
-}
-```
-
-렌더링은 AI 없이 순수 코드로 하며, 마지막에 `**`, `__`, `#` 제목, 백틱, `[텍스트](링크)` 같은 마크다운 잔여물을 정리합니다.
+| `style_voice.txt` | 공통 말투 |
+| `prompt_search.txt` / `prompt_home.txt` | 모드별 규칙 |
+| `style.yaml` | 문단·소제목 간격·섹션 구분선·이미지 표시 |
 
 ## 실패 처리
 
-API 오류나 JSON 파싱 실패 시 **1회 재시도**하고, 그래도 실패하면 명확한 메시지를 출력한 뒤 종료 코드 `1`로 끝냅니다.
+API 오류나 JSON 파싱 실패 시 **1회 재시도**하고, 그래도 실패하면 명확한 메시지를 출력한 뒤 종료 코드 `1`로 끝냅니다. Actions에서는 같은 내용이 Job Summary에 남습니다.
 
 ## 테스트
 

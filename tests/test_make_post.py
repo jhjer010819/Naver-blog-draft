@@ -510,6 +510,9 @@ def test_main_writes_file_and_prints(tmp_path, capsys, monkeypatch):
     html = html_files[0].read_text(encoding="utf-8")
     assert "게시판:" not in html
     assert "👇 함께보면 좋은글" in html
+    preview = (tmp_path / "preview.html").read_text(encoding="utf-8")
+    assert "<!DOCTYPE html>" in preview
+    assert "👇 함께보면 좋은글" in preview
     links = (tmp_path / "links.txt").read_text(encoding="utf-8")
     assert links == (
         "https://blog.naver.com/life_note26/1\n"
@@ -955,6 +958,14 @@ def test_format_links_txt_urls_only():
         "https://blog.naver.com/life_note26/1\n"
         "https://blog.naver.com/life_note26/2\n"
     )
+
+
+def test_render_preview_html_wraps_fragment():
+    fragment = "<p>본문</p>"
+    doc = mp.render_preview_html(fragment, title='미리"보기')
+    assert doc.startswith("<!DOCTYPE html>")
+    assert "<p>본문</p>" in doc
+    assert "미리&quot;보기" in doc
 
 
 def test_strip_inline_tags_for_txt():
