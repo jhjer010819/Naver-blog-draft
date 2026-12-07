@@ -470,3 +470,64 @@ def test_main_missing_api_key(monkeypatch, capsys):
     code = mp.main(["주제"])
     assert code == 1
     assert "GEMINI_API_KEY" in capsys.readouterr().err
+
+
+def test_main_notes_text_passes_to_generate(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+    captured: dict = {}
+
+    def fake_generate(topic, notes, *, model, prompt_template, api_key):
+        captured["notes"] = notes
+        return SAMPLE_DRAFT
+
+    with patch.object(mp, "generate_draft_with_retry", side_effect=fake_generate):
+        code = mp.main(
+            [
+                "브런치",
+                "--notes-text",
+                "원두는 중배전",
+                "--out-dir",
+                str(tmp_path),
+            ]
+        )
+
+    assert code == 0
+    assert captured["notes"] == "원두는 중배전"
+
+
+def test_main_notes_file_passes_to_generate(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+    notes_file = tmp_path / "memo.txt"
+    notes_file.write_text("파일 메모 내용", encoding="utf-8")
+    captured: dict = {}
+
+    def fake_generate(topic, notes, *, model, prompt_template, api_key):
+        captured["notes"] = notes
+        return SAMPLE_DRAFT
+
+    with patch.object(mp, "generate_draft_with_retry", side_effect=fake_generate):
+        code = mp.main(
+            [
+                "브런치",
+                "--notes",
+                str(notes_file),
+                "--out-dir",
+                str(tmp_path / "out"),
+            ]
+        )
+
+    assert code == 0
+    assert captured["notes"] == "파일 메모 내용"
+
+
+def test_parse_args_notes_and_notes_text_mutually_exclusive():
+    with pytest.raises(SystemExit):
+        mp.parse_args(
+            [
+                "주제",
+                "--notes",
+                "memo.txt",
+                "--notes-text",
+                "인라인 메모",
+            ]
+        )

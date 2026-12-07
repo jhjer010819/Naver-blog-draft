@@ -382,11 +382,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=DEFAULT_MODE,
         help="용도 모드: search(검색 유입) | home(홈·이웃). 기본: search",
     )
-    parser.add_argument(
+    notes_group = parser.add_mutually_exclusive_group()
+    notes_group.add_argument(
         "--notes",
         type=Path,
         default=None,
         help="참고 메모 텍스트 파일 경로",
+    )
+    notes_group.add_argument(
+        "--notes-text",
+        default=None,
+        help="참고 메모 문자열 (--notes와 함께 쓸 수 없음)",
     )
     parser.add_argument(
         "--out-dir",
@@ -442,7 +448,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     notes: str | None = None
-    if args.notes is not None:
+    if args.notes_text is not None:
+        notes = args.notes_text
+    elif args.notes is not None:
         try:
             notes = args.notes.read_text(encoding="utf-8")
         except OSError as exc:
