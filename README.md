@@ -97,14 +97,20 @@ python make_post.py --revise "더 입말스럽게" --titles-only
 
 | 파일 | 역할 |
 |------|------|
-| `config.yaml` | Gemini 모델 이름 (`model`) |
+| `config.yaml` | Gemini 모델 목록 (`models`, 앞에서부터 시도) |
 | `style_voice.txt` | 공통 말투 |
 | `prompt_search.txt` / `prompt_home.txt` | 모드별 규칙 |
 | `style.yaml` | 문단·소제목 간격·섹션 구분선·이미지 표시 |
 
 ## 실패 처리
 
-API 오류나 JSON 파싱 실패 시 **1회 재시도**하고, 그래도 실패하면 명확한 메시지를 출력한 뒤 종료 코드 `1`로 끝냅니다. Actions에서는 같은 내용이 Job Summary에 남습니다.
+`config.yaml`의 `models`를 앞에서부터 시도합니다.
+
+- **다음 모델로 전환**: 429(한도), 500/503(서버), 시간 초과
+- **경고 후 다음 모델**: 404 또는 `no longer available`(종료된 모델) — config에서 해당 항목을 지우라는 경고 출력
+- **같은 모델 1회 재시도 후 실패**: 400(잘못된 요청), JSON 파싱 실패
+
+사용한 모델 이름은 txt 헤더(`모델: ...`)와 Actions Job Summary에 남깁니다.
 
 ## 테스트
 

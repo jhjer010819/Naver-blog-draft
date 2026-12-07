@@ -163,8 +163,16 @@ jobs:
           print(latest.get("topic") or "")
           PY
           )"
+          MODEL_OUT="$(python - <<'PY'
+          import json
+          from pathlib import Path
+          latest = json.loads(Path("drafts/latest.json").read_text(encoding="utf-8"))
+          print(latest.get("model") or "")
+          PY
+          )"
           echo "mode=$MODE_OUT" >> "$GITHUB_OUTPUT"
           echo "topic=$TOPIC_OUT" >> "$GITHUB_OUTPUT"
+          echo "model=$MODEL_OUT" >> "$GITHUB_OUTPUT"
 
           {
             echo "## Draft output"
@@ -172,6 +180,7 @@ jobs:
             echo "- action: \`$ACTION\`"
             echo "- mode: \`$MODE_OUT\`"
             echo "- topic: \`$TOPIC_OUT\`"
+            echo "- model: \`$MODEL_OUT\`"
             echo "- file: \`$TXT_PATH\`"
             echo
             echo '```'
