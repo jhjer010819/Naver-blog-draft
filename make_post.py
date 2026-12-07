@@ -28,9 +28,16 @@ DEFAULT_MODE = "search"
 
 POST_SCHEMA: dict[str, Any] = {
     "type": "OBJECT",
-    "required": ["title", "intro", "sections", "outro"],
+    "required": ["title", "title_candidates", "intro", "sections", "outro"],
     "properties": {
         "title": {"type": "STRING"},
+        "title_candidates": {
+            "type": "ARRAY",
+            "description": "제목 규칙을 따른 제목 후보 3개",
+            "items": {"type": "STRING"},
+            "minItems": 3,
+            "maxItems": 3,
+        },
         "intro": {"type": "STRING"},
         "sections": {
             "type": "ARRAY",
@@ -53,6 +60,8 @@ POST_SCHEMA: dict[str, Any] = {
         "outro": {"type": "STRING"},
     },
 }
+
+TITLE_CANDIDATES_SEPARATOR = "----------"
 
 
 # ---------------------------------------------------------------------------
@@ -161,8 +170,21 @@ def normalize_draft(data: Any) -> dict[str, Any]:
             }
         )
 
+    title = data["title"].strip()
+    raw_candidates = data.get("title_candidates")
+    if not isinstance(raw_candidates, list):
+        raw_candidates = []
+    title_candidates = [
+        str(c).strip() for c in raw_candidates if str(c).strip()
+    ]
+    if not title_candidates:
+        title_candidates = [title]
+    elif len(title_candidates) > 3:
+        title_candidates = title_candidates[:3]
+
     return {
-        "title": data["title"].strip(),
+        "title": title,
+        "title_candidates": title_candidates,
         "intro": data["intro"].strip(),
         "sections": normalized_sections,
         "outro": data["outro"].strip(),
@@ -311,8 +333,17 @@ def render_post(draft: dict[str, Any], style: dict[str, Any]) -> str:
         ensure_trailing_blanks(blank_between)
         lines.append(outro)
 
-    raw = "\n".join(lines)
-    return clean_markdown(raw)
+    body = clean_markdown("\n".join(lines))
+
+    candidates = draft.get("title_candidates")
+    if not isinstance(candidates, list):
+        candidates = []
+    candidates = [str(c).strip() for c in candidates if str(c).strip()]
+    if not candidates and title:
+        candidates = [title]
+
+    header = "\n".join(candidates) + f"\n\n{TITLE_CANDIDATES_SEPARATOR}\n\n"
+    return header + body
 
 
 def slugify_title(title: str, max_len: int = 40) -> str:

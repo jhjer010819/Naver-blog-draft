@@ -15,6 +15,11 @@ ROOT = Path(__file__).resolve().parents[1]
 
 SAMPLE_DRAFT = {
     "title": "주말 브런치 집에서 만들기",
+    "title_candidates": [
+        "주말 브런치 집에서 만들기",
+        "집에서 하는 주말 브런치",
+        "카페 대신 집 브런치",
+    ],
     "intro": "주말에 카페 줄 서기 싫다면, 집에서도 충분히 분위기 나게 만들 수 있어요.",
     "sections": [
         {
@@ -43,6 +48,11 @@ SAMPLE_DRAFT = {
 # 검색 유입용: 정보형 소제목, 체크형 목록 (렌더러가 기호를 붙이지 않음)
 SEARCH_DRAFT = {
     "title": "주말 브런치 재료 고르는 법",
+    "title_candidates": [
+        "주말 브런치 재료 고르는 법",
+        "브런치 재료 체크리스트",
+        "브런치 장보기 총정리",
+    ],
     "intro": "검색으로 들어오셨다면, 먼저 사야 할 재료만 짧게 정리해 드릴게요.",
     "sections": [
         {
@@ -73,6 +83,11 @@ SEARCH_DRAFT = {
 # 홈·이웃용: 이모지 소제목 + Q&A 줄 그대로
 HOME_DRAFT = {
     "title": "주말에 집에서 브런치 해 봤어요",
+    "title_candidates": [
+        "주말에 집에서 브런치 해 봤어요",
+        "집 식탁을 카페처럼",
+        "웨이팅 싫어서 집 브런치",
+    ],
     "intro": "카페 웨이팅이 싫어서, 이번 주말엔 집 식탁을 카페처럼 차려 봤어요.",
     "sections": [
         {
@@ -100,6 +115,12 @@ HOME_DRAFT = {
 }
 
 
+def _body_after_separator(text: str) -> str:
+    marker = f"\n\n{mp.TITLE_CANDIDATES_SEPARATOR}\n\n"
+    assert marker in text
+    return text.split(marker, 1)[1]
+
+
 @pytest.fixture
 def default_style() -> dict:
     return mp.load_yaml(ROOT / "style.yaml")
@@ -107,24 +128,25 @@ def default_style() -> dict:
 
 def test_render_post_basic_layout(default_style):
     text = mp.render_post(SAMPLE_DRAFT, default_style)
+    body = _body_after_separator(text)
 
-    assert text.startswith("주말 브런치 집에서 만들기\n")
-    assert "주말에 카페 줄 서기 싫다면" in text
-    assert "\n재료는 단순하게\n" in text
-    assert "\n플레이팅 팁\n" in text
-    assert "다음에는 커피까지" in text
+    assert body.startswith("주말 브런치 집에서 만들기\n")
+    assert "주말에 카페 줄 서기 싫다면" in body
+    assert "\n재료는 단순하게\n" in body
+    assert "\n플레이팅 팁\n" in body
+    assert "다음에는 커피까지" in body
 
     # 목록 기호 없음
-    assert "- 사워도우" not in text
-    assert "* 사워도우" not in text
-    assert "사워도우나 식빵\n달걀 2~3개\n아보카도나 토마토" in text
+    assert "- 사워도우" not in body
+    assert "* 사워도우" not in body
+    assert "사워도우나 식빵\n달걀 2~3개\n아보카도나 토마토" in body
 
     # 이미지 플레이스홀더 없음
-    assert "[이미지]" not in text
+    assert "[이미지]" not in body
 
     # 소제목 앞뒤·문단 사이 빈 줄
-    assert "\n\n재료는 단순하게\n\n" in text
-    assert "빵, 계란, 채소만 있어도 충분해요.\n\n미리 씻어 두면" in text
+    assert "\n\n재료는 단순하게\n\n" in body
+    assert "빵, 계란, 채소만 있어도 충분해요.\n\n미리 씻어 두면" in body
 
 
 def test_render_post_no_image_by_default(default_style):
@@ -142,29 +164,64 @@ def test_render_post_image_when_enabled(default_style):
 def test_render_search_mode_passthrough(default_style):
     """search 모드: 소제목·Q&A를 Gemini 텍스트 그대로, 렌더러 기호 없음."""
     text = mp.render_post(SEARCH_DRAFT, default_style)
+    body = _body_after_separator(text)
 
-    assert text.startswith("주말 브런치 재료 고르는 법\n")
-    assert "\n필수 재료 체크리스트\n\n" in text
-    assert "\n자주 하는 질문\n\n" in text
-    assert "사워도우 또는 식빵 1봉\n달걀 2~3개\n아보카도 또는 토마토" in text
-    assert "Q. 달걀은 몇 개가 적당한가요?\nA. 1인분 기준 2~3개면 충분합니다." in text
+    assert body.startswith("주말 브런치 재료 고르는 법\n")
+    assert "\n필수 재료 체크리스트\n\n" in body
+    assert "\n자주 하는 질문\n\n" in body
+    assert "사워도우 또는 식빵 1봉\n달걀 2~3개\n아보카도 또는 토마토" in body
+    assert "Q. 달걀은 몇 개가 적당한가요?\nA. 1인분 기준 2~3개면 충분합니다." in body
     # 렌더러가 -, · 등을 붙이지 않음
-    assert "- 사워도우" not in text
-    assert "· 사워도우" not in text
-    assert "* 사워도우" not in text
+    assert "- 사워도우" not in body
+    assert "· 사워도우" not in body
+    assert "* 사워도우" not in body
 
 
 def test_render_home_mode_passthrough(default_style):
     """home 모드: 이모지 소제목·Q&A·팁 줄을 Gemini 그대로 보존."""
     text = mp.render_post(HOME_DRAFT, default_style)
+    body = _body_after_separator(text)
 
-    assert text.startswith("주말에 집에서 브런치 해 봤어요\n")
-    assert "\n🍳 재료는 이렇게\n\n" in text
-    assert "\n💬 자주 묻는 질문\n\n" in text
-    assert "✨ 사워도우나 식빵\n✨ 달걀 2~3개" in text
-    assert "Q. 계란은 몇 개가 좋아요?\nA. 2~3개면 충분해요 😊" in text
-    assert "- ✨" not in text
-    assert "· Q." not in text
+    assert body.startswith("주말에 집에서 브런치 해 봤어요\n")
+    assert "\n🍳 재료는 이렇게\n\n" in body
+    assert "\n💬 자주 묻는 질문\n\n" in body
+    assert "✨ 사워도우나 식빵\n✨ 달걀 2~3개" in body
+    assert "Q. 계란은 몇 개가 좋아요?\nA. 2~3개면 충분해요 😊" in body
+    assert "- ✨" not in body
+    assert "· Q." not in body
+
+
+def test_render_title_candidates_three_and_separator(default_style):
+    """후보 3개가 한 줄씩, 빈 줄·구분선·빈 줄 뒤에 본문(title) 시작."""
+    text = mp.render_post(SAMPLE_DRAFT, default_style)
+    header, body = text.split(f"\n\n{mp.TITLE_CANDIDATES_SEPARATOR}\n\n", 1)
+
+    assert header.splitlines() == SAMPLE_DRAFT["title_candidates"]
+    assert body.startswith("주말 브런치 집에서 만들기\n")
+    assert text.index(mp.TITLE_CANDIDATES_SEPARATOR) < text.index(
+        "주말에 카페 줄 서기 싫다면"
+    )
+
+
+def test_normalize_title_candidates_missing_uses_title():
+    draft = dict(SAMPLE_DRAFT)
+    draft.pop("title_candidates", None)
+    data = mp.normalize_draft(draft)
+    assert data["title_candidates"] == [SAMPLE_DRAFT["title"]]
+
+
+def test_normalize_title_candidates_empty_uses_title():
+    draft = dict(SAMPLE_DRAFT)
+    draft["title_candidates"] = []
+    data = mp.normalize_draft(draft)
+    assert data["title_candidates"] == [SAMPLE_DRAFT["title"]]
+
+
+def test_normalize_title_candidates_excess_keeps_first_three():
+    draft = dict(SAMPLE_DRAFT)
+    draft["title_candidates"] = ["하나", "둘", "셋", "넷", "다섯"]
+    data = mp.normalize_draft(draft)
+    assert data["title_candidates"] == ["하나", "둘", "셋"]
 
 
 def test_prompt_path_for_mode():
@@ -205,6 +262,7 @@ def test_clean_markdown_heading_lines_only_at_start():
 def test_render_strips_markdown_leftovers(default_style):
     draft = {
         "title": "**주말** 브런치",
+        "title_candidates": ["집에서 브런치", "주말 브런치 후기", "카페 대신 집"],
         "intro": "카페 [링크](https://example.com) 대신 집에서.",
         "sections": [
             {
@@ -216,15 +274,16 @@ def test_render_strips_markdown_leftovers(default_style):
         "outro": "끝.",
     }
     text = mp.render_post(draft, default_style)
-    assert "**" not in text
-    assert "__" not in text
-    assert "`" not in text
-    assert "](" not in text
-    assert text.startswith("주말 브런치\n")
-    assert "\n재료\n" in text
-    assert "빵과 계란이면 충분해요." in text
-    assert "중요: 신선한 재료" in text
-    assert "링크 https://example.com" in text
+    body = _body_after_separator(text)
+    assert "**" not in body
+    assert "__" not in body
+    assert "`" not in body
+    assert "](" not in body
+    assert body.startswith("주말 브런치\n")
+    assert "\n재료\n" in body
+    assert "빵과 계란이면 충분해요." in body
+    assert "중요: 신선한 재료" in body
+    assert "링크 https://example.com" in body
 
 
 def test_normalize_draft_requires_sections():
@@ -237,7 +296,16 @@ def test_normalize_draft_requires_sections():
 def test_normalize_draft_ok():
     data = mp.normalize_draft(SAMPLE_DRAFT)
     assert data["title"] == SAMPLE_DRAFT["title"]
+    assert data["title_candidates"] == SAMPLE_DRAFT["title_candidates"]
     assert len(data["sections"]) == 2
+
+
+def test_schema_includes_title_candidates_description():
+    field = mp.POST_SCHEMA["properties"]["title_candidates"]
+    assert field["description"] == "제목 규칙을 따른 제목 후보 3개"
+    assert field["minItems"] == 3
+    assert field["maxItems"] == 3
+    assert "title_candidates" in mp.POST_SCHEMA["required"]
 
 
 def test_slugify_and_output_path(tmp_path):
