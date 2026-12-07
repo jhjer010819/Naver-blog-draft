@@ -327,6 +327,15 @@ def test_slugify_and_output_path(tmp_path):
     )
     assert search_path.name == "20260315-search-재료-고르는-법.txt"
 
+    v2 = mp.output_path(
+        tmp_path,
+        "재료 고르는 법",
+        mode="search",
+        when=date(2026, 3, 15),
+        version=2,
+    )
+    assert v2.name == "20260315-search-재료-고르는-법-v2.txt"
+
 
 def test_build_prompt_with_and_without_notes():
     template = "주제: {topic}\n{notes_block}끝"
@@ -436,6 +445,11 @@ def test_main_writes_file_and_prints(tmp_path, capsys, monkeypatch):
     files = list(tmp_path.glob("*-search-주말-브런치-집에서-만들기.txt"))
     assert len(files) == 1
     assert files[0].read_text(encoding="utf-8") == out
+    latest = json.loads((tmp_path / "latest.json").read_text(encoding="utf-8"))
+    assert latest["topic"] == "주말 브런치"
+    assert latest["mode"] == "search"
+    assert latest["version"] == 1
+    assert latest["draft"]["title"] == SAMPLE_DRAFT["title"]
 
 
 def test_main_home_mode_filename_and_prompt(tmp_path, capsys, monkeypatch):
@@ -531,3 +545,196 @@ def test_parse_args_notes_and_notes_text_mutually_exclusive():
                 "인라인 메모",
             ]
         )
+
+
+def test_extract_quoted_phrases():
+    phrases = mp.extract_quoted_phrases(
+        '이 문장 "빵, 계란, 채소만 있어도 충분해요."을 부드럽게, 「미리 씻어」도 손봐줘'
+    )
+    assert "빵, 계란, 채소만 있어도 충분해요." in phrases
+    assert "미리 씻어" in phrases
+
+
+def test_render_post_with_changes_summary(default_style):
+    text = mp.render_post(
+        SAMPLE_DRAFT, default_style, changes_summary="도입 문장 톤 완화"
+    )
+    assert text.startswith("바뀐 곳: 도입 문장 톤 완화\n\n")
+    assert "바뀐 곳: 도입 문장 톤 완화\n\n주말 브런치 집에서 만들기\n" in text
+    body = _body_after_separator(text)
+    assert body.startswith("주말 브런치 집에서 만들기\n")
+
+
+def test_save_and_load_latest(tmp_path):
+    path = mp.save_latest(
+        tmp_path,
+        topic="브런치",
+        mode="home",
+        notes="메모",
+        draft=SAMPLE_DRAFT,
+        version=1,
+        text_path=tmp_path / "out.txt",
+    )
+    assert path.name == "latest.json"
+    loaded = mp.load_latest(tmp_path)
+    assert loaded["topic"] == "브런치"
+    assert loaded["mode"] == "home"
+    assert loaded["notes"] == "메모"
+    assert loaded["version"] == 1
+    assert loaded["draft"]["title"] == SAMPLE_DRAFT["title"]
+
+
+def test_build_revise_prompt_includes_quoted_priority():
+    prompt = mp.build_revise_prompt(
+        "주제: {topic}\n{notes_block}규칙",
+        topic="브런치",
+        notes=None,
+        draft=SAMPLE_DRAFT,
+        request='문장 "빵, 계란, 채소만 있어도 충분해요."를 짧게',
+    )
+    assert "빵, 계란, 채소만 있어도 충분해요." in prompt
+    assert "본문에서 발견" in prompt
+    assert "요청한 부분만" in prompt
+    assert SAMPLE_DRAFT["title"] in prompt
+
+
+def test_main_revise_uses_latest_and_writes_version(tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+    mp.save_latest(
+        tmp_path,
+        topic="주말 브런치",
+        mode="search",
+        notes=None,
+        draft=SAMPLE_DRAFT,
+        version=1,
+    )
+    revised = dict(SAMPLE_DRAFT)
+    revised["intro"] = "집에서도 분위기 나게 만들 수 있어요."
+    captured: dict = {}
+
+    def fake_revise(request, latest, *, model, prompt_template, api_key, titles_only=False):
+        captured["request"] = request
+        captured["titles_only"] = titles_only
+        captured["mode_in_prompt"] = "검색" in prompt_template or "search" in prompt_template.lower() or "통합검색" in prompt_template
+        return revised, "도입 문장 짧게"
+
+    with patch.object(mp, "revise_draft_with_retry", side_effect=fake_revise):
+        code = mp.main(
+            [
+                "--revise",
+                '문장 "주말에 카페 줄 서기 싫다면"을 짧게',
+                "--out-dir",
+                str(tmp_path),
+            ]
+        )
+
+    assert code == 0
+    assert captured["request"].startswith("문장")
+    assert captured["titles_only"] is False
+    assert captured["mode_in_prompt"] is True
+    out = capsys.readouterr().out
+    assert out.startswith("바뀐 곳: 도입 문장 짧게\n")
+    files = list(tmp_path.glob("*-search-주말-브런치-집에서-만들기-v2.txt"))
+    assert len(files) == 1
+    latest = json.loads((tmp_path / "latest.json").read_text(encoding="utf-8"))
+    assert latest["version"] == 2
+    assert latest["draft"]["intro"] == revised["intro"]
+    assert latest["changes_summary"] == "도입 문장 짧게"
+
+
+def test_main_revise_titles_only_keeps_body(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+    mp.save_latest(
+        tmp_path,
+        topic="브런치",
+        mode="home",
+        notes=None,
+        draft=HOME_DRAFT,
+        version=1,
+    )
+    new_titles = {
+        "title": "집 브런치 해 봤어요",
+        "title_candidates": ["집 브런치 해 봤어요", "식탁을 카페처럼", "웨이팅 패스"],
+    }
+
+    def fake_revise(request, latest, *, model, prompt_template, api_key, titles_only=False):
+        assert titles_only is True
+        draft = dict(latest["draft"])
+        draft["title"] = new_titles["title"]
+        draft["title_candidates"] = new_titles["title_candidates"]
+        # 본문 유지 확인용: intro는 원본과 같아야 함
+        assert draft["intro"] == HOME_DRAFT["intro"]
+        return draft, "제목 후보만 다시 생성"
+
+    with patch.object(mp, "revise_draft_with_retry", side_effect=fake_revise):
+        code = mp.main(
+            [
+                "--revise",
+                "더 입말스럽게",
+                "--titles-only",
+                "--out-dir",
+                str(tmp_path),
+            ]
+        )
+
+    assert code == 0
+    latest = json.loads((tmp_path / "latest.json").read_text(encoding="utf-8"))
+    assert latest["version"] == 2
+    assert latest["draft"]["title"] == "집 브런치 해 봤어요"
+    assert latest["draft"]["intro"] == HOME_DRAFT["intro"]
+    assert latest["draft"]["sections"] == HOME_DRAFT["sections"]
+    files = list(tmp_path.glob("*-home-집-브런치-해-봤어요-v2.txt"))
+    assert len(files) == 1
+    text = files[0].read_text(encoding="utf-8")
+    assert text.startswith("바뀐 곳: 제목 후보만 다시 생성\n")
+    assert "집 브런치 해 봤어요" in text
+    assert "식탁을 카페처럼" in text
+
+
+def test_revise_draft_titles_only_merges_body():
+    latest = {
+        "topic": "브런치",
+        "mode": "home",
+        "notes": None,
+        "draft": HOME_DRAFT,
+        "version": 1,
+    }
+    fake_response = {
+        "title": "새 제목",
+        "title_candidates": ["새 제목", "후보2", "후보3"],
+        "changes_summary": "제목만",
+    }
+    with patch.object(mp, "_generate_json", return_value=fake_response):
+        draft, summary = mp.revise_draft(
+            "제목만",
+            latest,
+            model="m",
+            prompt_template="주제: {topic}\n{notes_block}",
+            api_key="k",
+            titles_only=True,
+        )
+    assert summary == "제목만"
+    assert draft["title"] == "새 제목"
+    assert draft["title_candidates"] == ["새 제목", "후보2", "후보3"]
+    assert draft["intro"] == HOME_DRAFT["intro"]
+    assert draft["sections"] == HOME_DRAFT["sections"]
+    assert draft["outro"] == HOME_DRAFT["outro"]
+
+
+def test_parse_args_revise_without_topic():
+    args = mp.parse_args(["--revise", "도입을 짧게"])
+    assert args.revise == "도입을 짧게"
+    assert args.topic is None
+    assert args.titles_only is False
+
+
+def test_parse_args_titles_only_requires_revise():
+    with pytest.raises(SystemExit):
+        mp.parse_args(["주제", "--titles-only"])
+
+
+def test_main_revise_missing_latest(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+    code = mp.main(["--revise", "고쳐줘", "--out-dir", str(tmp_path)])
+    assert code == 1
+    assert "latest.json" in capsys.readouterr().err

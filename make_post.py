@@ -61,7 +61,41 @@ POST_SCHEMA: dict[str, Any] = {
     },
 }
 
+REVISE_SCHEMA: dict[str, Any] = {
+    "type": "OBJECT",
+    "required": [
+        "title",
+        "title_candidates",
+        "intro",
+        "sections",
+        "outro",
+        "changes_summary",
+    ],
+    "properties": {
+        **POST_SCHEMA["properties"],
+        "changes_summary": {
+            "type": "STRING",
+            "description": "이번에 바뀐 곳을 한 줄로 요약한 설명",
+        },
+    },
+}
+
+TITLES_ONLY_SCHEMA: dict[str, Any] = {
+    "type": "OBJECT",
+    "required": ["title", "title_candidates", "changes_summary"],
+    "properties": {
+        "title": POST_SCHEMA["properties"]["title"],
+        "title_candidates": POST_SCHEMA["properties"]["title_candidates"],
+        "changes_summary": {
+            "type": "STRING",
+            "description": "이번에 바뀐 곳을 한 줄로 요약한 설명",
+        },
+    },
+}
+
 TITLE_CANDIDATES_SEPARATOR = "----------"
+LATEST_JSON_NAME = "latest.json"
+CHANGES_PREFIX = "바뀐 곳:"
 
 
 # ---------------------------------------------------------------------------
@@ -96,31 +130,108 @@ def build_prompt(template: str, topic: str, notes: str | None) -> str:
     return template.format(topic=topic, notes_block=notes_block)
 
 
+def extract_quoted_phrases(request: str) -> list[str]:
+    """수정 요청에서 따옴표로 감싼 문장을 추출합니다."""
+    patterns = (
+        r'"([^"\n]+)"',
+        r"'([^'\n]+)'",
+        r"「([^」\n]+)」",
+        r"『([^』\n]+)』",
+        r"“([^”\n]+)”",
+        r"‘([^’\n]+)’",
+    )
+    found: list[str] = []
+    for pattern in patterns:
+        for match in re.findall(pattern, request):
+            phrase = match.strip()
+            if phrase and phrase not in found:
+                found.append(phrase)
+    return found
+
+
+def draft_search_text(draft: dict[str, Any]) -> str:
+    """본문 검색용으로 초안 텍스트를 이어 붙입니다."""
+    parts: list[str] = [
+        draft.get("title", ""),
+        draft.get("intro", ""),
+        draft.get("outro", ""),
+    ]
+    for section in draft.get("sections") or []:
+        parts.append(section.get("heading", ""))
+        parts.extend(section.get("paragraphs") or [])
+        parts.extend(section.get("bullets") or [])
+    return "\n".join(str(p) for p in parts if p)
+
+
+def build_revise_prompt(
+    prompt_template: str,
+    *,
+    topic: str,
+    notes: str | None,
+    draft: dict[str, Any],
+    request: str,
+    titles_only: bool = False,
+) -> str:
+    """모드 프롬프트 규칙 + 원본 JSON + 수정 요청으로 수정용 프롬프트를 만듭니다."""
+    base = build_prompt(prompt_template, topic, notes)
+    draft_json = json.dumps(draft, ensure_ascii=False, indent=2)
+    quoted = extract_quoted_phrases(request)
+    body_text = draft_search_text(draft)
+    if quoted:
+        quoted_lines = []
+        for phrase in quoted:
+            status = "본문에서 발견" if phrase in body_text else "본문에서 미발견"
+            quoted_lines.append(f'- "{phrase}" ({status})')
+        quoted_block = "\n".join(quoted_lines)
+    else:
+        quoted_block = "(없음)"
+
+    if titles_only:
+        return (
+            f"{base}\n"
+            "[수정 작업: 제목 후보만]\n"
+            "아래는 현재 초안 JSON이다. intro/sections/outro 본문은 절대 바꾸지 말고,\n"
+            "title과 title_candidates만 위 제목 규칙에 맞게 다시 작성하라.\n"
+            f"수정 요청: {request.strip()}\n"
+            f"원본 JSON:\n{draft_json}\n\n"
+            "응답 JSON에는 title, title_candidates(정확히 3개), changes_summary만 넣는다.\n"
+        )
+
+    return (
+        f"{base}\n"
+        "[수정 작업]\n"
+        "아래 초안 JSON을 수정 요청에 맞게 고친다.\n"
+        "- 요청한 부분만 바꾸고 나머지는 그대로 유지한다.\n"
+        "- 따옴표로 지정된 문장이 있으면 본문에서 해당 부분을 찾아 우선 수정한다.\n"
+        f"지정 문장:\n{quoted_block}\n"
+        f"수정 요청: {request.strip()}\n"
+        f"원본 JSON:\n{draft_json}\n\n"
+        "응답은 동일한 초안 필드에 changes_summary(무엇이 바뀌었는지 한 줄)를 추가한다.\n"
+    )
+
+
 # ---------------------------------------------------------------------------
 # Gemini 호출
 # ---------------------------------------------------------------------------
 
-def generate_draft(
-    topic: str,
-    notes: str | None,
+def _generate_json(
+    prompt: str,
     *,
     model: str,
-    prompt_template: str,
     api_key: str,
+    schema: dict[str, Any],
 ) -> dict[str, Any]:
-    """Gemini에 structured JSON 초안을 요청하고 dict로 반환합니다."""
+    """Gemini structured JSON 응답을 dict로 반환합니다."""
     from google import genai
     from google.genai import types
 
-    prompt = build_prompt(prompt_template, topic, notes)
     client = genai.Client(api_key=api_key)
-
     response = client.models.generate_content(
         model=model,
         contents=prompt,
         config=types.GenerateContentConfig(
             response_mime_type="application/json",
-            response_schema=POST_SCHEMA,
+            response_schema=schema,
         ),
     )
 
@@ -133,7 +244,76 @@ def generate_draft(
     except json.JSONDecodeError as exc:
         raise ValueError(f"Gemini 응답 JSON 파싱 실패: {exc}") from exc
 
+    if not isinstance(data, dict):
+        raise ValueError("Gemini 응답 루트가 객체가 아닙니다.")
+    return data
+
+
+def generate_draft(
+    topic: str,
+    notes: str | None,
+    *,
+    model: str,
+    prompt_template: str,
+    api_key: str,
+) -> dict[str, Any]:
+    """Gemini에 structured JSON 초안을 요청하고 dict로 반환합니다."""
+    prompt = build_prompt(prompt_template, topic, notes)
+    data = _generate_json(
+        prompt, model=model, api_key=api_key, schema=POST_SCHEMA
+    )
     return normalize_draft(data)
+
+
+def revise_draft(
+    request: str,
+    latest: dict[str, Any],
+    *,
+    model: str,
+    prompt_template: str,
+    api_key: str,
+    titles_only: bool = False,
+) -> tuple[dict[str, Any], str]:
+    """latest.json 원본을 수정 요청에 맞게 고친 초안과 changes_summary를 반환합니다."""
+    topic = str(latest.get("topic") or "")
+    notes = latest.get("notes")
+    if notes is not None and not isinstance(notes, str):
+        notes = str(notes)
+    original = normalize_draft(latest.get("draft") or latest)
+
+    prompt = build_revise_prompt(
+        prompt_template,
+        topic=topic or original["title"],
+        notes=notes,
+        draft=original,
+        request=request,
+        titles_only=titles_only,
+    )
+    schema = TITLES_ONLY_SCHEMA if titles_only else REVISE_SCHEMA
+    data = _generate_json(prompt, model=model, api_key=api_key, schema=schema)
+
+    summary = str(data.get("changes_summary") or "").strip()
+    if titles_only:
+        title = str(data.get("title") or original["title"]).strip()
+        raw_candidates = data.get("title_candidates")
+        if not isinstance(raw_candidates, list):
+            raw_candidates = []
+        candidates = [str(c).strip() for c in raw_candidates if str(c).strip()]
+        if not candidates:
+            candidates = [title]
+        elif len(candidates) > 3:
+            candidates = candidates[:3]
+        revised = dict(original)
+        revised["title"] = title
+        revised["title_candidates"] = candidates
+        if not summary:
+            summary = "제목 후보만 다시 생성"
+        return revised, summary
+
+    revised = normalize_draft(data)
+    if not summary:
+        summary = "요청한 부분 수정"
+    return revised, summary
 
 
 def normalize_draft(data: Any) -> dict[str, Any]:
@@ -191,6 +371,25 @@ def normalize_draft(data: Any) -> dict[str, Any]:
     }
 
 
+def _with_retry(label: str, fn, *, max_attempts: int = 2):
+    """API/JSON 실패 시 1회 재시도 후 명확한 에러로 종료합니다."""
+    last_error: Exception | None = None
+    for attempt in range(1, max_attempts + 1):
+        try:
+            return fn()
+        except Exception as exc:  # noqa: BLE001 — 재시도 후 사용자용 메시지로 변환
+            last_error = exc
+            if attempt < max_attempts:
+                print(
+                    f"경고: {label} 실패 (시도 {attempt}/{max_attempts}): {exc}",
+                    file=sys.stderr,
+                )
+    assert last_error is not None
+    raise RuntimeError(
+        f"{label}에 실패했습니다 (재시도 {max_attempts}회 모두 실패): {last_error}"
+    ) from last_error
+
+
 def generate_draft_with_retry(
     topic: str,
     notes: str | None,
@@ -200,28 +399,43 @@ def generate_draft_with_retry(
     api_key: str,
     max_attempts: int = 2,
 ) -> dict[str, Any]:
-    """API/JSON 실패 시 1회 재시도 후 명확한 에러로 종료하도록 호출합니다."""
-    last_error: Exception | None = None
-    for attempt in range(1, max_attempts + 1):
-        try:
-            return generate_draft(
-                topic,
-                notes,
-                model=model,
-                prompt_template=prompt_template,
-                api_key=api_key,
-            )
-        except Exception as exc:  # noqa: BLE001 — 재시도 후 사용자용 메시지로 변환
-            last_error = exc
-            if attempt < max_attempts:
-                print(
-                    f"경고: 초안 생성 실패 (시도 {attempt}/{max_attempts}): {exc}",
-                    file=sys.stderr,
-                )
-    assert last_error is not None
-    raise RuntimeError(
-        f"초안 생성에 실패했습니다 (재시도 {max_attempts}회 모두 실패): {last_error}"
-    ) from last_error
+    """초안 생성 API/JSON 실패 시 1회 재시도합니다."""
+    return _with_retry(
+        "초안 생성",
+        lambda: generate_draft(
+            topic,
+            notes,
+            model=model,
+            prompt_template=prompt_template,
+            api_key=api_key,
+        ),
+        max_attempts=max_attempts,
+    )
+
+
+def revise_draft_with_retry(
+    request: str,
+    latest: dict[str, Any],
+    *,
+    model: str,
+    prompt_template: str,
+    api_key: str,
+    titles_only: bool = False,
+    max_attempts: int = 2,
+) -> tuple[dict[str, Any], str]:
+    """수정 API/JSON 실패 시 1회 재시도합니다."""
+    return _with_retry(
+        "초안 수정",
+        lambda: revise_draft(
+            request,
+            latest,
+            model=model,
+            prompt_template=prompt_template,
+            api_key=api_key,
+            titles_only=titles_only,
+        ),
+        max_attempts=max_attempts,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -253,13 +467,19 @@ def clean_markdown(text: str) -> str:
     return text.strip() + "\n"
 
 
-def render_post(draft: dict[str, Any], style: dict[str, Any]) -> str:
+def render_post(
+    draft: dict[str, Any],
+    style: dict[str, Any],
+    *,
+    changes_summary: str | None = None,
+) -> str:
     """JSON 초안 + style.yaml → 붙여넣기용 일반 텍스트.
 
     기본 규칙:
     - 소제목·Q&A(목록) 줄: Gemini 텍스트 그대로 (이모지 포함, 렌더러가 기호 추가 안 함)
     - 소제목 앞뒤 빈 줄, 문단 사이 빈 줄은 style.yaml
     - 이미지 위치 표시는 style에서 끈 경우 생략
+    - 수정본이면 제목 후보 위에 "바뀐 곳: ..." 한 줄
     """
     heading_cfg = style.get("heading") or {}
     para_cfg = style.get("paragraph") or {}
@@ -343,7 +563,11 @@ def render_post(draft: dict[str, Any], style: dict[str, Any]) -> str:
         candidates = [title]
 
     header = "\n".join(candidates) + f"\n\n{TITLE_CANDIDATES_SEPARATOR}\n\n"
-    return header + body
+    text = header + body
+    summary = (changes_summary or "").strip()
+    if summary:
+        text = f"{CHANGES_PREFIX} {summary}\n\n{text}"
+    return text
 
 
 def slugify_title(title: str, max_len: int = 40) -> str:
@@ -362,9 +586,63 @@ def output_path(
     title: str,
     mode: str = DEFAULT_MODE,
     when: date | None = None,
+    version: int = 1,
 ) -> Path:
     day = (when or date.today()).strftime("%Y%m%d")
-    return out_dir / f"{day}-{mode}-{slugify_title(title)}.txt"
+    base = f"{day}-{mode}-{slugify_title(title)}"
+    if version > 1:
+        return out_dir / f"{base}-v{version}.txt"
+    return out_dir / f"{base}.txt"
+
+
+def latest_json_path(out_dir: Path) -> Path:
+    return out_dir / LATEST_JSON_NAME
+
+
+def save_latest(
+    out_dir: Path,
+    *,
+    topic: str,
+    mode: str,
+    notes: str | None,
+    draft: dict[str, Any],
+    version: int,
+    text_path: Path | None = None,
+    changes_summary: str | None = None,
+) -> Path:
+    """가장 최근 글 JSON을 drafts/latest.json에 저장합니다."""
+    payload: dict[str, Any] = {
+        "topic": topic,
+        "mode": mode,
+        "notes": notes,
+        "draft": draft,
+        "version": version,
+        "text_path": str(text_path) if text_path is not None else None,
+    }
+    if changes_summary:
+        payload["changes_summary"] = changes_summary
+    path = latest_json_path(out_dir)
+    path.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def load_latest(out_dir: Path) -> dict[str, Any]:
+    """drafts/latest.json을 읽습니다."""
+    path = latest_json_path(out_dir)
+    if not path.is_file():
+        raise FileNotFoundError(
+            f"최근 글 파일이 없습니다: {path} (먼저 초안을 생성하세요)"
+        )
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"latest.json 파싱 실패: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ValueError("latest.json 루트가 객체가 아닙니다.")
+    return data
 
 
 # ---------------------------------------------------------------------------
@@ -373,9 +651,14 @@ def output_path(
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Gemini로 네이버 블로그 초안을 생성합니다.",
+        description="Gemini로 네이버 블로그 초안을 생성·수정합니다.",
     )
-    parser.add_argument("topic", help="블로그 글 주제")
+    parser.add_argument(
+        "topic",
+        nargs="?",
+        default=None,
+        help="블로그 글 주제 (--revise 사용 시 생략)",
+    )
     parser.add_argument(
         "--mode",
         choices=MODES,
@@ -393,6 +676,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--notes-text",
         default=None,
         help="참고 메모 문자열 (--notes와 함께 쓸 수 없음)",
+    )
+    parser.add_argument(
+        "--revise",
+        metavar="REQUEST",
+        default=None,
+        help="drafts/latest.json 기준으로 수정 (파일 지정 불필요)",
+    )
+    parser.add_argument(
+        "--titles-only",
+        action="store_true",
+        help="--revise와 함께: 본문은 유지하고 제목 후보만 다시 생성",
     )
     parser.add_argument(
         "--out-dir",
@@ -418,7 +712,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help="프롬프트 템플릿 파일 (생략 시 prompt_{mode}.txt)",
     )
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.revise is None and not args.topic:
+        parser.error("주제를 주거나 --revise를 사용하세요.")
+    if args.revise is not None and args.topic:
+        parser.error("--revise 사용 시 주제 인자는 넣지 마세요 (latest.json 사용).")
+    if args.titles_only and args.revise is None:
+        parser.error("--titles-only는 --revise와 함께 사용합니다.")
+    return args
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -432,12 +733,13 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
 
-    prompt_path = args.prompt if args.prompt is not None else prompt_path_for_mode(args.mode)
+    out_dir: Path = args.out_dir
+    changes_summary: str | None = None
+    version = 1
 
     try:
         config = load_yaml(args.config)
         style = load_yaml(args.style)
-        prompt_template = load_prompt_template(prompt_path)
     except Exception as exc:  # noqa: BLE001
         print(f"오류: 설정 파일을 읽을 수 없습니다: {exc}", file=sys.stderr)
         return 1
@@ -447,34 +749,100 @@ def main(argv: list[str] | None = None) -> int:
         print("오류: config.yaml에 model이 필요합니다.", file=sys.stderr)
         return 1
 
-    notes: str | None = None
-    if args.notes_text is not None:
-        notes = args.notes_text
-    elif args.notes is not None:
+    if args.revise is not None:
         try:
-            notes = args.notes.read_text(encoding="utf-8")
-        except OSError as exc:
-            print(f"오류: 메모 파일을 읽을 수 없습니다: {exc}", file=sys.stderr)
+            latest = load_latest(out_dir)
+        except (OSError, ValueError, FileNotFoundError) as exc:
+            print(f"오류: {exc}", file=sys.stderr)
+            return 1
+
+        mode = str(latest.get("mode") or DEFAULT_MODE)
+        if mode not in MODES:
+            print(f"오류: latest.json의 mode가 올바르지 않습니다: {mode}", file=sys.stderr)
+            return 1
+        topic = str(latest.get("topic") or "")
+        notes = latest.get("notes") if isinstance(latest.get("notes"), str) else None
+        try:
+            prev_version = int(latest.get("version") or 1)
+        except (TypeError, ValueError):
+            prev_version = 1
+        version = prev_version + 1
+
+        prompt_path = (
+            args.prompt if args.prompt is not None else prompt_path_for_mode(mode)
+        )
+        try:
+            prompt_template = load_prompt_template(prompt_path)
+        except Exception as exc:  # noqa: BLE001
+            print(f"오류: 설정 파일을 읽을 수 없습니다: {exc}", file=sys.stderr)
+            return 1
+
+        try:
+            draft, changes_summary = revise_draft_with_retry(
+                args.revise,
+                latest,
+                model=model,
+                prompt_template=prompt_template,
+                api_key=api_key,
+                titles_only=args.titles_only,
+            )
+            text = render_post(
+                draft, style, changes_summary=changes_summary
+            )
+        except Exception as exc:  # noqa: BLE001
+            print(f"오류: {exc}", file=sys.stderr)
+            return 1
+    else:
+        mode = args.mode
+        topic = args.topic
+        notes = None
+        if args.notes_text is not None:
+            notes = args.notes_text
+        elif args.notes is not None:
+            try:
+                notes = args.notes.read_text(encoding="utf-8")
+            except OSError as exc:
+                print(f"오류: 메모 파일을 읽을 수 없습니다: {exc}", file=sys.stderr)
+                return 1
+
+        prompt_path = (
+            args.prompt if args.prompt is not None else prompt_path_for_mode(mode)
+        )
+        try:
+            prompt_template = load_prompt_template(prompt_path)
+        except Exception as exc:  # noqa: BLE001
+            print(f"오류: 설정 파일을 읽을 수 없습니다: {exc}", file=sys.stderr)
+            return 1
+
+        try:
+            draft = generate_draft_with_retry(
+                topic,
+                notes,
+                model=model,
+                prompt_template=prompt_template,
+                api_key=api_key,
+            )
+            text = render_post(draft, style)
+        except Exception as exc:  # noqa: BLE001
+            print(f"오류: {exc}", file=sys.stderr)
             return 1
 
     try:
-        draft = generate_draft_with_retry(
-            args.topic,
-            notes,
-            model=model,
-            prompt_template=prompt_template,
-            api_key=api_key,
-        )
-        text = render_post(draft, style)
-    except Exception as exc:  # noqa: BLE001
-        print(f"오류: {exc}", file=sys.stderr)
-        return 1
-
-    out_dir: Path = args.out_dir
-    try:
         out_dir.mkdir(parents=True, exist_ok=True)
-        path = output_path(out_dir, draft["title"], mode=args.mode)
+        path = output_path(
+            out_dir, draft["title"], mode=mode, version=version
+        )
         path.write_text(text, encoding="utf-8")
+        save_latest(
+            out_dir,
+            topic=topic or draft["title"],
+            mode=mode,
+            notes=notes,
+            draft=draft,
+            version=version,
+            text_path=path,
+            changes_summary=changes_summary,
+        )
     except OSError as exc:
         print(f"오류: 결과 파일을 저장할 수 없습니다: {exc}", file=sys.stderr)
         return 1
@@ -484,6 +852,7 @@ def main(argv: list[str] | None = None) -> int:
     if not text.endswith("\n"):
         sys.stdout.write("\n")
     print(f"\n저장됨: {path}", file=sys.stderr)
+    print(f"latest: {latest_json_path(out_dir)}", file=sys.stderr)
     return 0
 
 
