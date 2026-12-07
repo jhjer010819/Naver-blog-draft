@@ -211,13 +211,18 @@ def test_render_home_mode_passthrough(default_style):
 
 
 def test_render_title_candidates_three_and_separator(default_style):
-    """게시판 줄 + 후보 3개, 빈 줄·구분선·빈 줄 뒤에 본문(title) 시작."""
-    text = mp.render_post(SAMPLE_DRAFT, default_style)
+    """게시판·모델 줄 + 후보 3개, 빈 줄·구분선·빈 줄 뒤에 본문(title) 시작."""
+    text = mp.render_post(
+        SAMPLE_DRAFT, default_style, model_used="test-model-a"
+    )
     header, body = text.split(f"\n\n{mp.TITLE_CANDIDATES_SEPARATOR}\n\n", 1)
 
-    assert text.startswith(f"게시판: {SAMPLE_DRAFT['category']}\n\n")
+    assert text.startswith(
+        f"게시판: {SAMPLE_DRAFT['category']}\n모델: test-model-a\n\n"
+    )
     assert header.splitlines() == [
         f"게시판: {SAMPLE_DRAFT['category']}",
+        "모델: test-model-a",
         "",
         *SAMPLE_DRAFT["title_candidates"],
     ]
@@ -433,7 +438,7 @@ def test_generate_draft_parses_json_response():
         result = mp.generate_draft(
             "브런치",
             None,
-            model="gemini-2.0-flash",
+            model="test-model-a",
             prompt_template="주제: {topic}\n{notes_block}",
             api_key="test-key",
         )
@@ -448,33 +453,118 @@ def test_generate_draft_with_retry_succeeds_on_second_try():
     def flaky(*args, **kwargs):
         calls["n"] += 1
         if calls["n"] == 1:
-            raise ValueError("일시적 JSON 오류")
+            raise ValueError("Gemini 응답 JSON 파싱 실패: bad")
         return SAMPLE_DRAFT
 
     with patch.object(mp, "generate_draft", side_effect=flaky):
-        result = mp.generate_draft_with_retry(
+        result, used = mp.generate_draft_with_retry(
             "주제",
             None,
-            model="m",
+            models=["test-model-a"],
             prompt_template="t",
             api_key="k",
         )
     assert result["title"] == SAMPLE_DRAFT["title"]
+    assert used == "test-model-a"
     assert calls["n"] == 2
 
 
 def test_generate_draft_with_retry_fails_after_two_attempts():
     with patch.object(
-        mp, "generate_draft", side_effect=ValueError("계속 실패")
+        mp, "generate_draft", side_effect=ValueError("Gemini 응답 JSON 파싱 실패")
     ):
-        with pytest.raises(RuntimeError, match="재시도 2회"):
+        with pytest.raises(RuntimeError, match="재시도 후 실패"):
             mp.generate_draft_with_retry(
                 "주제",
                 None,
-                model="m",
+                models=["test-model-a"],
                 prompt_template="t",
                 api_key="k",
             )
+
+
+def test_load_models_from_config():
+    models = mp.load_models(mp.load_yaml(ROOT / "config.yaml"))
+    assert models == mp.load_models({"models": models})
+    assert len(models) >= 1
+    with pytest.raises(ValueError, match="models"):
+        mp.load_models({})
+    with pytest.raises(ValueError, match="models"):
+        mp.load_models({"models": []})
+
+
+def test_call_with_model_fallback_skips_on_429():
+    calls: list[str] = []
+
+    def flaky(model: str):
+        calls.append(model)
+        if model == "model-a":
+            err = Exception("429 RESOURCE_EXHAUSTED")
+            err.code = 429  # type: ignore[attr-defined]
+            raise err
+        return {"ok": True}
+
+    result, used = mp.call_with_model_fallback(
+        "초안 생성", ["model-a", "model-b"], flaky
+    )
+    assert result == {"ok": True}
+    assert used == "model-b"
+    assert calls == ["model-a", "model-b"]
+
+
+def test_call_with_model_fallback_warns_on_deprecated(capsys):
+    calls: list[str] = []
+
+    def flaky(model: str):
+        calls.append(model)
+        if model == "old-model":
+            err = Exception("404 model is no longer available")
+            err.code = 404  # type: ignore[attr-defined]
+            raise err
+        return "done"
+
+    result, used = mp.call_with_model_fallback(
+        "초안 생성", ["old-model", "model-b"], flaky
+    )
+    assert result == "done"
+    assert used == "model-b"
+    err = capsys.readouterr().err
+    assert "old-model" in err
+    assert "config.yaml" in err
+    assert calls == ["old-model", "model-b"]
+
+
+def test_call_with_model_fallback_400_does_not_switch_model():
+    calls: list[str] = []
+
+    def always_400(model: str):
+        calls.append(model)
+        err = Exception("400 INVALID_ARGUMENT")
+        err.code = 400  # type: ignore[attr-defined]
+        raise err
+
+    with pytest.raises(RuntimeError, match="재시도 후 실패"):
+        mp.call_with_model_fallback(
+            "초안 생성", ["model-a", "model-b"], always_400
+        )
+    assert calls == ["model-a", "model-a"]
+
+
+def test_call_with_model_fallback_timeout_goes_next():
+    calls: list[str] = []
+
+    def flaky(model: str):
+        calls.append(model)
+        if model == "model-a":
+            raise TimeoutError("request timed out")
+        return "ok"
+
+    result, used = mp.call_with_model_fallback(
+        "초안 생성", ["model-a", "model-b"], flaky
+    )
+    assert result == "ok"
+    assert used == "model-b"
+    assert calls == ["model-a", "model-b"]
 
 
 def test_main_writes_file_and_prints(tmp_path, capsys, monkeypatch):
@@ -482,7 +572,11 @@ def test_main_writes_file_and_prints(tmp_path, capsys, monkeypatch):
 
     with (
         patch.object(mp, "fetch_blog_posts", return_value=[]),
-        patch.object(mp, "generate_draft_with_retry", return_value=SAMPLE_DRAFT),
+        patch.object(
+            mp,
+            "generate_draft_with_retry",
+            return_value=(SAMPLE_DRAFT, "test-model-a"),
+        ),
     ):
         code = mp.main(
             [
@@ -501,7 +595,7 @@ def test_main_writes_file_and_prints(tmp_path, capsys, monkeypatch):
     assert code == 0
     out = capsys.readouterr().out
     assert "주말 브런치 집에서 만들기" in out
-    assert out.startswith("게시판: 생활정보와 뉴스\n")
+    assert out.startswith("게시판: 생활정보와 뉴스\n모델: test-model-a\n")
     files = list(tmp_path.glob("*-search-주말-브런치-집에서-만들기.txt"))
     assert len(files) == 1
     assert files[0].read_text(encoding="utf-8") == out
@@ -509,6 +603,7 @@ def test_main_writes_file_and_prints(tmp_path, capsys, monkeypatch):
     assert len(html_files) == 1
     html = html_files[0].read_text(encoding="utf-8")
     assert "게시판:" not in html
+    assert "모델:" not in html
     assert "👇 함께보면 좋은글" in html
     preview = (tmp_path / "preview.html").read_text(encoding="utf-8")
     assert "<!DOCTYPE html>" in preview
@@ -523,15 +618,17 @@ def test_main_writes_file_and_prints(tmp_path, capsys, monkeypatch):
     assert latest["mode"] == "search"
     assert latest["version"] == 1
     assert latest["draft"]["title"] == SAMPLE_DRAFT["title"]
+    assert latest["model"] == "test-model-a"
 
 
 def test_main_home_mode_filename_and_prompt(tmp_path, capsys, monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
     captured: dict = {}
 
-    def fake_generate(topic, notes, *, model, prompt_template, api_key, **kwargs):
+    def fake_generate(topic, notes, *, models, prompt_template, api_key, **kwargs):
         captured["prompt_template"] = prompt_template
-        return HOME_DRAFT
+        captured["models"] = models
+        return HOME_DRAFT, "test-model-a"
 
     with (
         patch.object(mp, "fetch_blog_posts", return_value=[]),
@@ -571,9 +668,9 @@ def test_main_notes_text_passes_to_generate(tmp_path, monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
     captured: dict = {}
 
-    def fake_generate(topic, notes, *, model, prompt_template, api_key, **kwargs):
+    def fake_generate(topic, notes, *, models, prompt_template, api_key, **kwargs):
         captured["notes"] = notes
-        return SAMPLE_DRAFT
+        return SAMPLE_DRAFT, "test-model-a"
 
     with (
         patch.object(mp, "fetch_blog_posts", return_value=[]),
@@ -599,9 +696,9 @@ def test_main_notes_file_passes_to_generate(tmp_path, monkeypatch):
     notes_file.write_text("파일 메모 내용", encoding="utf-8")
     captured: dict = {}
 
-    def fake_generate(topic, notes, *, model, prompt_template, api_key, **kwargs):
+    def fake_generate(topic, notes, *, models, prompt_template, api_key, **kwargs):
         captured["notes"] = notes
-        return SAMPLE_DRAFT
+        return SAMPLE_DRAFT, "test-model-a"
 
     with (
         patch.object(mp, "fetch_blog_posts", return_value=[]),
@@ -644,9 +741,14 @@ def test_extract_quoted_phrases():
 
 def test_render_post_with_changes_summary(default_style):
     text = mp.render_post(
-        SAMPLE_DRAFT, default_style, changes_summary="도입 문장 톤 완화"
+        SAMPLE_DRAFT,
+        default_style,
+        changes_summary="도입 문장 톤 완화",
+        model_used="test-model-a",
     )
-    assert text.startswith("게시판: 생활정보와 뉴스\n\n바뀐 곳: 도입 문장 톤 완화\n\n")
+    assert text.startswith(
+        "게시판: 생활정보와 뉴스\n모델: test-model-a\n\n바뀐 곳: 도입 문장 톤 완화\n\n"
+    )
     assert "바뀐 곳: 도입 문장 톤 완화\n\n주말 브런치 집에서 만들기\n" in text
     body = _body_after_separator(text)
     assert body.startswith("주말 브런치 집에서 만들기\n")
@@ -699,11 +801,12 @@ def test_main_revise_uses_latest_and_writes_version(tmp_path, capsys, monkeypatc
     revised["intro"] = "집에서도 분위기 나게 만들 수 있어요."
     captured: dict = {}
 
-    def fake_revise(request, latest, *, model, prompt_template, api_key, titles_only=False, **kwargs):
+    def fake_revise(request, latest, *, models, prompt_template, api_key, titles_only=False, **kwargs):
         captured["request"] = request
         captured["titles_only"] = titles_only
+        captured["models"] = models
         captured["mode_in_prompt"] = "검색" in prompt_template or "search" in prompt_template.lower() or "통합검색" in prompt_template
-        return revised, "도입 문장 짧게"
+        return revised, "도입 문장 짧게", "test-model-a"
 
     with (
         patch.object(mp, "fetch_blog_posts", return_value=[]),
@@ -723,13 +826,16 @@ def test_main_revise_uses_latest_and_writes_version(tmp_path, capsys, monkeypatc
     assert captured["titles_only"] is False
     assert captured["mode_in_prompt"] is True
     out = capsys.readouterr().out
-    assert out.startswith("게시판: 생활정보와 뉴스\n\n바뀐 곳: 도입 문장 짧게\n")
+    assert out.startswith(
+        "게시판: 생활정보와 뉴스\n모델: test-model-a\n\n바뀐 곳: 도입 문장 짧게\n"
+    )
     files = list(tmp_path.glob("*-search-주말-브런치-집에서-만들기-v2.txt"))
     assert len(files) == 1
     latest = json.loads((tmp_path / "latest.json").read_text(encoding="utf-8"))
     assert latest["version"] == 2
     assert latest["draft"]["intro"] == revised["intro"]
     assert latest["changes_summary"] == "도입 문장 짧게"
+    assert latest["model"] == "test-model-a"
 
 
 def test_main_revise_titles_only_keeps_body(tmp_path, monkeypatch):
@@ -747,14 +853,14 @@ def test_main_revise_titles_only_keeps_body(tmp_path, monkeypatch):
         "title_candidates": ["집 브런치 해 봤어요", "식탁을 카페처럼", "웨이팅 패스"],
     }
 
-    def fake_revise(request, latest, *, model, prompt_template, api_key, titles_only=False, **kwargs):
+    def fake_revise(request, latest, *, models, prompt_template, api_key, titles_only=False, **kwargs):
         assert titles_only is True
         draft = dict(latest["draft"])
         draft["title"] = new_titles["title"]
         draft["title_candidates"] = new_titles["title_candidates"]
         # 본문 유지 확인용: intro는 원본과 같아야 함
         assert draft["intro"] == HOME_DRAFT["intro"]
-        return draft, "제목 후보만 다시 생성"
+        return draft, "제목 후보만 다시 생성", "test-model-a"
 
     with (
         patch.object(mp, "fetch_blog_posts", return_value=[]),
@@ -776,10 +882,13 @@ def test_main_revise_titles_only_keeps_body(tmp_path, monkeypatch):
     assert latest["draft"]["title"] == "집 브런치 해 봤어요"
     assert latest["draft"]["intro"] == HOME_DRAFT["intro"]
     assert latest["draft"]["sections"] == HOME_DRAFT["sections"]
+    assert latest["model"] == "test-model-a"
     files = list(tmp_path.glob("*-home-집-브런치-해-봤어요-v2.txt"))
     assert len(files) == 1
     text = files[0].read_text(encoding="utf-8")
-    assert text.startswith("게시판: 워킹맘의 초등육아\n\n바뀐 곳: 제목 후보만 다시 생성\n")
+    assert text.startswith(
+        "게시판: 워킹맘의 초등육아\n모델: test-model-a\n\n바뀐 곳: 제목 후보만 다시 생성\n"
+    )
     assert "집 브런치 해 봤어요" in text
     assert "식탁을 카페처럼" in text
 

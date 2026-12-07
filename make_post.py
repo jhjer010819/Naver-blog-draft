@@ -36,11 +36,18 @@ PREVIEW_HTML_NAME = "preview.html"
 HIGHLIGHT_STYLE = "background-color:#fff59d;"
 HTML_BLANK = "<p><br></p>"
 BOARD_PREFIX = "게시판:"
+MODEL_PREFIX = "모델:"
 CATEGORIES = (
     "워킹맘의 초등육아",
     "게임기획자의 게임육아",
     "생활정보와 뉴스",
 )
+
+# 오류 분류 (모델 폴백 / 동일 모델 재시도)
+_ERROR_FALLBACK = "fallback"
+_ERROR_DEPRECATED = "deprecated"
+_ERROR_RETRY_SAME = "retry_same"
+_ERROR_FATAL = "fatal"
 
 EMPHASIS_DESCRIPTION = (
     "본문 강조는 <b>...</b>(굵게)와 <hl>...</hl>(형광펜)만 사용. "
@@ -635,22 +642,130 @@ def normalize_draft(
     }
 
 
-def _with_retry(label: str, fn, *, max_attempts: int = 2):
-    """API/JSON 실패 시 1회 재시도 후 명확한 에러로 종료합니다."""
-    last_error: Exception | None = None
-    for attempt in range(1, max_attempts + 1):
-        try:
-            return fn()
-        except Exception as exc:  # noqa: BLE001 — 재시도 후 사용자용 메시지로 변환
-            last_error = exc
-            if attempt < max_attempts:
-                print(
-                    f"경고: {label} 실패 (시도 {attempt}/{max_attempts}): {exc}",
-                    file=sys.stderr,
-                )
+def load_models(config: dict[str, Any]) -> list[str]:
+    """config.yaml의 models 목록을 검증해 반환합니다."""
+    raw = config.get("models")
+    if not isinstance(raw, list) or not raw:
+        raise ValueError("config.yaml에 models 목록이 필요합니다.")
+    models = [str(item).strip() for item in raw if str(item).strip()]
+    if not models:
+        raise ValueError("config.yaml의 models가 비어 있습니다.")
+    return models
+
+
+def _error_code(exc: BaseException) -> int | None:
+    code = getattr(exc, "code", None)
+    if isinstance(code, int):
+        return code
+    status = getattr(exc, "status_code", None)
+    if isinstance(status, int):
+        return status
+    match = re.search(r"\b([45]\d{2})\b", str(exc))
+    if match:
+        return int(match.group(1))
+    return None
+
+
+def _error_message(exc: BaseException) -> str:
+    message = getattr(exc, "message", None)
+    if isinstance(message, str) and message.strip():
+        return message
+    return str(exc)
+
+
+def classify_gemini_error(exc: BaseException) -> str:
+    """Gemini 호출 오류를 폴백/재시도/치명으로 분류합니다."""
+    msg = _error_message(exc)
+    msg_l = msg.lower()
+    code = _error_code(exc)
+
+    if isinstance(exc, TimeoutError) or "timed out" in msg_l or "timeout" in msg_l:
+        return _ERROR_FALLBACK
+
+    if code in (429, 500, 503):
+        return _ERROR_FALLBACK
+
+    if code == 404 or "no longer available" in msg_l:
+        return _ERROR_DEPRECATED
+
+    if code == 400:
+        return _ERROR_RETRY_SAME
+
+    if isinstance(exc, json.JSONDecodeError):
+        return _ERROR_RETRY_SAME
+
+    if isinstance(exc, ValueError):
+        text = str(exc)
+        if (
+            "JSON" in text
+            or "파싱" in text
+            or "비어" in text
+            or "루트가 객체" in text
+        ):
+            return _ERROR_RETRY_SAME
+
+    return _ERROR_FATAL
+
+
+def call_with_model_fallback(
+    label: str,
+    models: list[str],
+    fn,
+    *,
+    same_model_attempts: int = 2,
+) -> tuple[Any, str]:
+    """models 순서대로 호출합니다.
+
+    - 429 / 500 / 503 / 시간 초과 → 다음 모델
+    - 404 / no longer available → 경고 후 다음 모델
+    - 400 / JSON 파싱 실패 → 같은 모델 1회 재시도 후 실패
+    """
+    if not models:
+        raise ValueError("사용할 모델 목록이 비어 있습니다.")
+
+    last_error: BaseException | None = None
+    for model in models:
+        attempts = 0
+        while attempts < same_model_attempts:
+            attempts += 1
+            try:
+                return fn(model), model
+            except Exception as exc:  # noqa: BLE001 — 분류 후 폴백/재시도
+                last_error = exc
+                kind = classify_gemini_error(exc)
+                if kind == _ERROR_DEPRECATED:
+                    print(
+                        f"경고: 모델 '{model}'을(를) 사용할 수 없습니다 "
+                        f"(종료되었거나 404). config.yaml models에서 제거하세요: {exc}",
+                        file=sys.stderr,
+                    )
+                    break
+                if kind == _ERROR_FALLBACK:
+                    print(
+                        f"경고: {label} 모델 '{model}' 일시 실패 "
+                        f"(한도/서버/시간 초과), 다음 모델 시도: {exc}",
+                        file=sys.stderr,
+                    )
+                    break
+                if kind == _ERROR_RETRY_SAME:
+                    if attempts < same_model_attempts:
+                        print(
+                            f"경고: {label} 실패 "
+                            f"(시도 {attempts}/{same_model_attempts}, 모델 {model}): {exc}",
+                            file=sys.stderr,
+                        )
+                        continue
+                    raise RuntimeError(
+                        f"{label}에 실패했습니다 "
+                        f"(모델 {model}, 재시도 후 실패): {exc}"
+                    ) from exc
+                raise RuntimeError(
+                    f"{label}에 실패했습니다 (모델 {model}): {exc}"
+                ) from exc
+
     assert last_error is not None
     raise RuntimeError(
-        f"{label}에 실패했습니다 (재시도 {max_attempts}회 모두 실패): {last_error}"
+        f"{label}에 실패했습니다 (모든 모델 실패): {last_error}"
     ) from last_error
 
 
@@ -658,16 +773,16 @@ def generate_draft_with_retry(
     topic: str,
     notes: str | None,
     *,
-    model: str,
+    models: list[str],
     prompt_template: str,
     api_key: str,
     blog_posts: list[dict[str, str]] | None = None,
-    max_attempts: int = 2,
-) -> dict[str, Any]:
-    """초안 생성 API/JSON 실패 시 1회 재시도합니다."""
-    return _with_retry(
+) -> tuple[dict[str, Any], str]:
+    """초안 생성. 모델 목록 폴백/재시도 후 (draft, used_model)을 반환합니다."""
+    return call_with_model_fallback(
         "초안 생성",
-        lambda: generate_draft(
+        models,
+        lambda model: generate_draft(
             topic,
             notes,
             model=model,
@@ -675,7 +790,6 @@ def generate_draft_with_retry(
             api_key=api_key,
             blog_posts=blog_posts,
         ),
-        max_attempts=max_attempts,
     )
 
 
@@ -683,17 +797,17 @@ def revise_draft_with_retry(
     request: str,
     latest: dict[str, Any],
     *,
-    model: str,
+    models: list[str],
     prompt_template: str,
     api_key: str,
     titles_only: bool = False,
     blog_posts: list[dict[str, str]] | None = None,
-    max_attempts: int = 2,
-) -> tuple[dict[str, Any], str]:
-    """수정 API/JSON 실패 시 1회 재시도합니다."""
-    return _with_retry(
+) -> tuple[dict[str, Any], str, str]:
+    """수정. 모델 목록 폴백/재시도 후 (draft, changes_summary, used_model)을 반환합니다."""
+    result, used_model = call_with_model_fallback(
         "초안 수정",
-        lambda: revise_draft(
+        models,
+        lambda model: revise_draft(
             request,
             latest,
             model=model,
@@ -702,8 +816,9 @@ def revise_draft_with_retry(
             titles_only=titles_only,
             blog_posts=blog_posts,
         ),
-        max_attempts=max_attempts,
     )
+    draft, summary = result
+    return draft, summary, used_model
 
 
 # ---------------------------------------------------------------------------
@@ -786,6 +901,7 @@ def render_post(
     style: dict[str, Any],
     *,
     changes_summary: str | None = None,
+    model_used: str | None = None,
 ) -> str:
     """JSON 초안 + style.yaml → 붙여넣기용 일반 텍스트.
 
@@ -793,7 +909,7 @@ def render_post(
     - 소제목·Q&A(목록) 줄: Gemini 텍스트 그대로 (이모지 포함, 렌더러가 기호 추가 안 함)
     - 소제목 앞뒤 빈 줄, 문단 사이 빈 줄은 style.yaml
     - 이미지 위치 표시는 style에서 끈 경우 생략
-    - 맨 위 게시판 줄, 수정본이면 "바뀐 곳: ..." (제목 후보 위)
+    - 맨 위 게시판 줄, 사용한 모델 줄, 수정본이면 "바뀐 곳: ..." (제목 후보 위)
     """
     heading_cfg = style.get("heading") or {}
     para_cfg = style.get("paragraph") or {}
@@ -880,6 +996,10 @@ def render_post(
     category = str(draft.get("category") or "").strip()
     if category:
         header_parts.append(f"{BOARD_PREFIX} {category}")
+    model_name = (model_used or "").strip()
+    if model_name:
+        header_parts.append(f"{MODEL_PREFIX} {model_name}")
+    if header_parts:
         header_parts.append("")
     summary = (changes_summary or "").strip()
     if summary:
@@ -1025,6 +1145,7 @@ def save_latest(
     version: int,
     text_path: Path | None = None,
     changes_summary: str | None = None,
+    model_used: str | None = None,
 ) -> Path:
     """가장 최근 글 JSON을 drafts/latest.json에 저장합니다."""
     payload: dict[str, Any] = {
@@ -1037,6 +1158,8 @@ def save_latest(
     }
     if changes_summary:
         payload["changes_summary"] = changes_summary
+    if model_used:
+        payload["model"] = model_used
     path = latest_json_path(out_dir)
     path.write_text(
         json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
@@ -1151,18 +1274,15 @@ def main(argv: list[str] | None = None) -> int:
 
     out_dir: Path = args.out_dir
     changes_summary: str | None = None
+    model_used: str | None = None
     version = 1
 
     try:
         config = load_yaml(args.config)
         style = load_yaml(args.style)
+        models = load_models(config)
     except Exception as exc:  # noqa: BLE001
         print(f"오류: 설정 파일을 읽을 수 없습니다: {exc}", file=sys.stderr)
-        return 1
-
-    model = config.get("model")
-    if not model or not isinstance(model, str):
-        print("오류: config.yaml에 model이 필요합니다.", file=sys.stderr)
         return 1
 
     if args.revise is not None:
@@ -1198,17 +1318,20 @@ def main(argv: list[str] | None = None) -> int:
 
         blog_posts = fetch_blog_posts()
         try:
-            draft, changes_summary = revise_draft_with_retry(
+            draft, changes_summary, model_used = revise_draft_with_retry(
                 args.revise,
                 latest,
-                model=model,
+                models=models,
                 prompt_template=prompt_template,
                 api_key=api_key,
                 titles_only=args.titles_only,
                 blog_posts=blog_posts,
             )
             text = render_post(
-                draft, style, changes_summary=changes_summary
+                draft,
+                style,
+                changes_summary=changes_summary,
+                model_used=model_used,
             )
             html = render_post_html(draft, style)
         except Exception as exc:  # noqa: BLE001
@@ -1241,15 +1364,15 @@ def main(argv: list[str] | None = None) -> int:
 
         blog_posts = fetch_blog_posts()
         try:
-            draft = generate_draft_with_retry(
+            draft, model_used = generate_draft_with_retry(
                 topic,
                 notes,
-                model=model,
+                models=models,
                 prompt_template=prompt_template,
                 api_key=api_key,
                 blog_posts=blog_posts,
             )
-            text = render_post(draft, style)
+            text = render_post(draft, style, model_used=model_used)
             html = render_post_html(draft, style)
         except Exception as exc:  # noqa: BLE001
             print(f"오류: {exc}", file=sys.stderr)
@@ -1278,6 +1401,7 @@ def main(argv: list[str] | None = None) -> int:
             version=version,
             text_path=path,
             changes_summary=changes_summary,
+            model_used=model_used,
         )
     except OSError as exc:
         print(f"오류: 결과 파일을 저장할 수 없습니다: {exc}", file=sys.stderr)
@@ -1292,6 +1416,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"preview: {preview_path}", file=sys.stderr)
     print(f"links: {links_path}", file=sys.stderr)
     print(f"latest: {latest_json_path(out_dir)}", file=sys.stderr)
+    if model_used:
+        print(f"model: {model_used}", file=sys.stderr)
     return 0
 
 
