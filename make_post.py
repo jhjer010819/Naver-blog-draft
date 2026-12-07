@@ -12,9 +12,13 @@ import json
 import os
 import re
 import sys
+import urllib.error
+import urllib.request
+import xml.etree.ElementTree as ET
 from datetime import date
 from pathlib import Path
 from typing import Any
+from xml.sax.saxutils import escape as xml_escape
 
 import yaml
 
@@ -25,34 +29,132 @@ import yaml
 ROOT = Path(__file__).resolve().parent
 MODES = ("search", "home")
 DEFAULT_MODE = "search"
+BLOG_RSS_URL = "https://rss.blog.naver.com/life_note26.xml"
+RELATED_SECTION_TITLE = "👇 함께보면 좋은글"
+LINKS_TXT_NAME = "links.txt"
+PREVIEW_HTML_NAME = "preview.html"
+HIGHLIGHT_STYLE = "background-color:#fff59d;"
+HTML_BLANK = "<p><br></p>"
+BOARD_PREFIX = "게시판:"
+CATEGORIES = (
+    "워킹맘의 초등육아",
+    "게임기획자의 게임육아",
+    "생활정보와 뉴스",
+)
+
+EMPHASIS_DESCRIPTION = (
+    "본문 강조는 <b>...</b>(굵게)와 <hl>...</hl>(형광펜)만 사용. "
+    "다른 HTML·마크다운 금지."
+)
+STRING_WITH_EMPHASIS: dict[str, Any] = {
+    "type": "STRING",
+    "description": EMPHASIS_DESCRIPTION,
+}
 
 POST_SCHEMA: dict[str, Any] = {
     "type": "OBJECT",
-    "required": ["title", "intro", "sections", "outro"],
+    "required": [
+        "title",
+        "title_candidates",
+        "category",
+        "intro",
+        "sections",
+        "outro",
+        "related_posts",
+    ],
     "properties": {
         "title": {"type": "STRING"},
-        "intro": {"type": "STRING"},
+        "title_candidates": {
+            "type": "ARRAY",
+            "description": "제목 규칙을 따른 제목 후보 3개",
+            "items": {"type": "STRING"},
+            "minItems": 3,
+            "maxItems": 3,
+        },
+        "category": {
+            "type": "STRING",
+            "description": "네이버 블로그 게시판 분류",
+            "enum": list(CATEGORIES),
+        },
+        "intro": STRING_WITH_EMPHASIS,
         "sections": {
             "type": "ARRAY",
             "items": {
                 "type": "OBJECT",
                 "required": ["heading", "paragraphs", "bullets"],
                 "properties": {
-                    "heading": {"type": "STRING"},
+                    "heading": STRING_WITH_EMPHASIS,
                     "paragraphs": {
                         "type": "ARRAY",
-                        "items": {"type": "STRING"},
+                        "items": STRING_WITH_EMPHASIS,
                     },
                     "bullets": {
                         "type": "ARRAY",
-                        "items": {"type": "STRING"},
+                        "items": STRING_WITH_EMPHASIS,
                     },
                 },
             },
         },
-        "outro": {"type": "STRING"},
+        "outro": STRING_WITH_EMPHASIS,
+        "related_posts": {
+            "type": "ARRAY",
+            "description": (
+                "함께 보면 좋은 글 1~2개. 제공된 블로그 글 목록의 title/url만 사용하고 "
+                "lead에 한 줄 소개를 넣는다. 목록이 없으면 빈 배열."
+            ),
+            "items": {
+                "type": "OBJECT",
+                "required": ["title", "url", "lead"],
+                "properties": {
+                    "title": {"type": "STRING"},
+                    "url": {"type": "STRING"},
+                    "lead": {
+                        "type": "STRING",
+                        "description": "함께 볼 글 소개 한 줄",
+                    },
+                },
+            },
+            "minItems": 0,
+            "maxItems": 2,
+        },
     },
 }
+
+REVISE_SCHEMA: dict[str, Any] = {
+    "type": "OBJECT",
+    "required": [
+        "title",
+        "title_candidates",
+        "intro",
+        "sections",
+        "outro",
+        "changes_summary",
+    ],
+    "properties": {
+        **POST_SCHEMA["properties"],
+        "changes_summary": {
+            "type": "STRING",
+            "description": "이번에 바뀐 곳을 한 줄로 요약한 설명",
+        },
+    },
+}
+
+TITLES_ONLY_SCHEMA: dict[str, Any] = {
+    "type": "OBJECT",
+    "required": ["title", "title_candidates", "changes_summary"],
+    "properties": {
+        "title": POST_SCHEMA["properties"]["title"],
+        "title_candidates": POST_SCHEMA["properties"]["title_candidates"],
+        "changes_summary": {
+            "type": "STRING",
+            "description": "이번에 바뀐 곳을 한 줄로 요약한 설명",
+        },
+    },
+}
+
+TITLE_CANDIDATES_SEPARATOR = "----------"
+LATEST_JSON_NAME = "latest.json"
+CHANGES_PREFIX = "바뀐 곳:"
 
 
 # ---------------------------------------------------------------------------
@@ -67,6 +169,9 @@ def load_yaml(path: Path) -> dict[str, Any]:
     return data
 
 
+STYLE_VOICE_NAME = "style_voice.txt"
+
+
 def load_prompt_template(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
@@ -79,39 +184,295 @@ def prompt_path_for_mode(mode: str, root: Path | None = None) -> Path:
     return base / f"prompt_{mode}.txt"
 
 
-def build_prompt(template: str, topic: str, notes: str | None) -> str:
+def style_voice_path(root: Path | None = None) -> Path:
+    base = root if root is not None else ROOT
+    return base / STYLE_VOICE_NAME
+
+
+def load_system_instructions(
+    mode: str,
+    *,
+    root: Path | None = None,
+    mode_prompt_path: Path | None = None,
+) -> str:
+    """style_voice.txt + 모드 프롬프트를 이 순서로 합친 시스템 지침.
+
+    style_voice.txt가 없으면 FileNotFoundError.
+    """
+    voice_path = style_voice_path(root)
+    if not voice_path.is_file():
+        raise FileNotFoundError(
+            f"공통 말투 파일이 없습니다: {voice_path}"
+        )
+    mode_path = (
+        mode_prompt_path
+        if mode_prompt_path is not None
+        else prompt_path_for_mode(mode, root=root)
+    )
+    voice = load_prompt_template(voice_path).rstrip()
+    mode_prompt = load_prompt_template(mode_path).rstrip()
+    return f"{voice}\n\n{mode_prompt}\n"
+
+
+def build_prompt(
+    template: str,
+    topic: str,
+    notes: str | None,
+    blog_posts: list[dict[str, str]] | None = None,
+) -> str:
     if notes and notes.strip():
         notes_block = f"참고 메모:\n{notes.strip()}\n"
     else:
         notes_block = ""
-    return template.format(topic=topic, notes_block=notes_block)
+    # 템플릿에 {topic}/{notes_block}이 있으면 치환, 없으면 앞에 붙인다.
+    if "{topic}" in template or "{notes_block}" in template:
+        prompt = template.format(topic=topic, notes_block=notes_block)
+    else:
+        header = f"주제: {topic}\n"
+        if notes_block:
+            header += notes_block
+        prompt = header + "\n" + template
+    if EMPHASIS_DESCRIPTION not in prompt:
+        prompt += "\n" + EMPHASIS_DESCRIPTION + "\n"
+    if blog_posts:
+        lines = ["[함께 보면 좋은 글 후보 목록]"]
+        for i, post in enumerate(blog_posts, 1):
+            lines.append(f"{i}. {post['title']} | {post['url']}")
+        lines.append(
+            "응답 JSON의 related_posts에는 위 목록에서 고른 1~2개만 "
+            "title, url, lead(한 줄 소개)로 넣는다. 목록에 없는 url은 쓰지 않는다."
+        )
+        prompt += "\n" + "\n".join(lines) + "\n"
+    else:
+        prompt += (
+            "\n함께 볼 글 목록을 가져오지 못했다. "
+            "related_posts는 빈 배열로 둔다.\n"
+        )
+    return prompt
+
+
+def fetch_blog_posts(
+    url: str = BLOG_RSS_URL,
+    *,
+    limit: int = 15,
+    timeout: float = 10.0,
+) -> list[dict[str, str]]:
+    """네이버 블로그 RSS에서 최근 글 제목·주소를 가져옵니다. 실패 시 빈 목록."""
+    try:
+        req = urllib.request.Request(
+            url,
+            headers={"User-Agent": "NaverBlogDraft/1.0"},
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read()
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return []
+
+    try:
+        root = ET.fromstring(raw)
+    except ET.ParseError:
+        return []
+
+    posts: list[dict[str, str]] = []
+    for item in root.iter():
+        tag = item.tag.lower()
+        if tag.endswith("item") or tag == "item":
+            title_el = None
+            link_el = None
+            for child in item:
+                child_tag = child.tag.lower()
+                if child_tag.endswith("title") and title_el is None:
+                    title_el = child
+                elif child_tag.endswith("link") and link_el is None:
+                    link_el = child
+            title = (title_el.text or "").strip() if title_el is not None else ""
+            link = (link_el.text or "").strip() if link_el is not None else ""
+            if title and link:
+                posts.append({"title": title, "url": link})
+            if len(posts) >= limit:
+                break
+    return posts
+
+
+def normalize_related_posts(
+    raw: Any,
+    allowed: list[dict[str, str]] | None,
+) -> list[dict[str, str]]:
+    """related_posts를 정규화. allowed가 있으면 목록 url만 통과, 빈 allowed면 전부 버림."""
+    if not isinstance(raw, list):
+        raw = []
+    parsed: list[dict[str, str]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title") or "").strip()
+        url = str(item.get("url") or "").strip()
+        lead = str(item.get("lead") or "").strip()
+        if title and url:
+            if not lead:
+                lead = title
+            parsed.append({"title": title, "url": url, "lead": lead})
+
+    if allowed is None:
+        return parsed[:2]
+
+    if not allowed:
+        return []
+
+    allowed_urls = {p["url"] for p in allowed}
+    filtered = [p for p in parsed if p["url"] in allowed_urls]
+    return filtered[:2]
+
+
+def format_links_txt(related_posts: list[dict[str, str]]) -> str:
+    """관련 글 url만 순서대로 한 줄씩."""
+    if not related_posts:
+        return ""
+    return "".join(f"{p['url']}\n" for p in related_posts if p.get("url"))
+
+
+def write_links_txt(out_dir: Path, related_posts: list[dict[str, str]]) -> Path:
+    path = out_dir / LINKS_TXT_NAME
+    path.write_text(format_links_txt(related_posts), encoding="utf-8")
+    return path
+
+
+def render_preview_html(fragment: str, *, title: str = "미리보기") -> str:
+    """브라우저에서 볼 수 있게 HTML 조각을 감싼 preview 문서."""
+    safe_title = html_escape_text(title.strip() or "미리보기")
+    body = fragment.strip()
+    return (
+        "<!DOCTYPE html>\n"
+        '<html lang="ko">\n'
+        "<head>\n"
+        '<meta charset="utf-8">\n'
+        '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+        f"<title>{safe_title}</title>\n"
+        "<style>\n"
+        "body{font-family:sans-serif;max-width:720px;margin:2rem auto;"
+        "padding:0 1rem;line-height:1.7;color:#222;}\n"
+        "</style>\n"
+        "</head>\n"
+        "<body>\n"
+        f"{body}\n"
+        "</body>\n"
+        "</html>\n"
+    )
+
+
+def write_preview_html(out_dir: Path, fragment: str, *, title: str) -> Path:
+    path = out_dir / PREVIEW_HTML_NAME
+    path.write_text(
+        render_preview_html(fragment, title=title), encoding="utf-8"
+    )
+    return path
+
+
+def extract_quoted_phrases(request: str) -> list[str]:
+    """수정 요청에서 따옴표로 감싼 문장을 추출합니다."""
+    patterns = (
+        r'"([^"\n]+)"',
+        r"'([^'\n]+)'",
+        r"「([^」\n]+)」",
+        r"『([^』\n]+)』",
+        r"“([^”\n]+)”",
+        r"‘([^’\n]+)’",
+    )
+    found: list[str] = []
+    for pattern in patterns:
+        for match in re.findall(pattern, request):
+            phrase = match.strip()
+            if phrase and phrase not in found:
+                found.append(phrase)
+    return found
+
+
+def draft_search_text(draft: dict[str, Any]) -> str:
+    """본문 검색용으로 초안 텍스트를 이어 붙입니다."""
+    parts: list[str] = [
+        draft.get("title", ""),
+        draft.get("intro", ""),
+        draft.get("outro", ""),
+    ]
+    for section in draft.get("sections") or []:
+        parts.append(section.get("heading", ""))
+        parts.extend(section.get("paragraphs") or [])
+        parts.extend(section.get("bullets") or [])
+    return "\n".join(str(p) for p in parts if p)
+
+
+def build_revise_prompt(
+    prompt_template: str,
+    *,
+    topic: str,
+    notes: str | None,
+    draft: dict[str, Any],
+    request: str,
+    titles_only: bool = False,
+    blog_posts: list[dict[str, str]] | None = None,
+) -> str:
+    """모드 프롬프트 규칙 + 원본 JSON + 수정 요청으로 수정용 프롬프트를 만듭니다."""
+    base = build_prompt(
+        prompt_template, topic, notes, blog_posts=blog_posts
+    )
+    draft_json = json.dumps(draft, ensure_ascii=False, indent=2)
+    quoted = extract_quoted_phrases(request)
+    body_text = draft_search_text(draft)
+    if quoted:
+        quoted_lines = []
+        for phrase in quoted:
+            status = "본문에서 발견" if phrase in body_text else "본문에서 미발견"
+            quoted_lines.append(f'- "{phrase}" ({status})')
+        quoted_block = "\n".join(quoted_lines)
+    else:
+        quoted_block = "(없음)"
+
+    if titles_only:
+        return (
+            f"{base}\n"
+            "[수정 작업: 제목 후보만]\n"
+            "아래는 현재 초안 JSON이다. intro/sections/outro 본문은 절대 바꾸지 말고,\n"
+            "title과 title_candidates만 위 제목 규칙에 맞게 다시 작성하라.\n"
+            f"수정 요청: {request.strip()}\n"
+            f"원본 JSON:\n{draft_json}\n\n"
+            "응답 JSON에는 title, title_candidates(정확히 3개), changes_summary만 넣는다.\n"
+        )
+
+    return (
+        f"{base}\n"
+        "[수정 작업]\n"
+        "아래 초안 JSON을 수정 요청에 맞게 고친다.\n"
+        "- 요청한 부분만 바꾸고 나머지는 그대로 유지한다.\n"
+        "- 따옴표로 지정된 문장이 있으면 본문에서 해당 부분을 찾아 우선 수정한다.\n"
+        f"지정 문장:\n{quoted_block}\n"
+        f"수정 요청: {request.strip()}\n"
+        f"원본 JSON:\n{draft_json}\n\n"
+        "응답은 동일한 초안 필드에 changes_summary(무엇이 바뀌었는지 한 줄)를 추가한다.\n"
+    )
 
 
 # ---------------------------------------------------------------------------
 # Gemini 호출
 # ---------------------------------------------------------------------------
 
-def generate_draft(
-    topic: str,
-    notes: str | None,
+def _generate_json(
+    prompt: str,
     *,
     model: str,
-    prompt_template: str,
     api_key: str,
+    schema: dict[str, Any],
 ) -> dict[str, Any]:
-    """Gemini에 structured JSON 초안을 요청하고 dict로 반환합니다."""
+    """Gemini structured JSON 응답을 dict로 반환합니다."""
     from google import genai
     from google.genai import types
 
-    prompt = build_prompt(prompt_template, topic, notes)
     client = genai.Client(api_key=api_key)
-
     response = client.models.generate_content(
         model=model,
         contents=prompt,
         config=types.GenerateContentConfig(
             response_mime_type="application/json",
-            response_schema=POST_SCHEMA,
+            response_schema=schema,
         ),
     )
 
@@ -124,10 +485,92 @@ def generate_draft(
     except json.JSONDecodeError as exc:
         raise ValueError(f"Gemini 응답 JSON 파싱 실패: {exc}") from exc
 
-    return normalize_draft(data)
+    if not isinstance(data, dict):
+        raise ValueError("Gemini 응답 루트가 객체가 아닙니다.")
+    return data
 
 
-def normalize_draft(data: Any) -> dict[str, Any]:
+def generate_draft(
+    topic: str,
+    notes: str | None,
+    *,
+    model: str,
+    prompt_template: str,
+    api_key: str,
+    blog_posts: list[dict[str, str]] | None = None,
+) -> dict[str, Any]:
+    """Gemini에 structured JSON 초안을 요청하고 dict로 반환합니다."""
+    posts = blog_posts if blog_posts is not None else []
+    prompt = build_prompt(prompt_template, topic, notes, blog_posts=posts)
+    data = _generate_json(
+        prompt, model=model, api_key=api_key, schema=POST_SCHEMA
+    )
+    return normalize_draft(data, allowed_related=posts)
+
+
+def revise_draft(
+    request: str,
+    latest: dict[str, Any],
+    *,
+    model: str,
+    prompt_template: str,
+    api_key: str,
+    titles_only: bool = False,
+    blog_posts: list[dict[str, str]] | None = None,
+) -> tuple[dict[str, Any], str]:
+    """latest.json 원본을 수정 요청에 맞게 고친 초안과 changes_summary를 반환합니다."""
+    topic = str(latest.get("topic") or "")
+    notes = latest.get("notes")
+    if notes is not None and not isinstance(notes, str):
+        notes = str(notes)
+    original = normalize_draft(latest.get("draft") or latest)
+
+    posts = blog_posts if blog_posts is not None else fetch_blog_posts()
+    prompt = build_revise_prompt(
+        prompt_template,
+        topic=topic or original["title"],
+        notes=notes,
+        draft=original,
+        request=request,
+        titles_only=titles_only,
+        blog_posts=posts,
+    )
+    schema = TITLES_ONLY_SCHEMA if titles_only else REVISE_SCHEMA
+    data = _generate_json(prompt, model=model, api_key=api_key, schema=schema)
+
+    summary = str(data.get("changes_summary") or "").strip()
+    if titles_only:
+        title = str(data.get("title") or original["title"]).strip()
+        raw_candidates = data.get("title_candidates")
+        if not isinstance(raw_candidates, list):
+            raw_candidates = []
+        candidates = [str(c).strip() for c in raw_candidates if str(c).strip()]
+        if not candidates:
+            candidates = [title]
+        elif len(candidates) > 3:
+            candidates = candidates[:3]
+        revised = dict(original)
+        revised["title"] = title
+        revised["title_candidates"] = candidates
+        if not summary:
+            summary = "제목 후보만 다시 생성"
+        return revised, summary
+
+    if posts:
+        revised = normalize_draft(data, allowed_related=posts)
+    else:
+        revised = normalize_draft(data, allowed_related=None)
+        revised["related_posts"] = list(original.get("related_posts") or [])
+    if not summary:
+        summary = "요청한 부분 수정"
+    return revised, summary
+
+
+def normalize_draft(
+    data: Any,
+    *,
+    allowed_related: list[dict[str, str]] | None = None,
+) -> dict[str, Any]:
     """필수 필드를 검증하고 문자열 리스트로 정규화합니다."""
     if not isinstance(data, dict):
         raise ValueError("초안 루트가 객체가 아닙니다.")
@@ -161,12 +604,54 @@ def normalize_draft(data: Any) -> dict[str, Any]:
             }
         )
 
+    title = data["title"].strip()
+    raw_candidates = data.get("title_candidates")
+    if not isinstance(raw_candidates, list):
+        raw_candidates = []
+    title_candidates = [
+        str(c).strip() for c in raw_candidates if str(c).strip()
+    ]
+    if not title_candidates:
+        title_candidates = [title]
+    elif len(title_candidates) > 3:
+        title_candidates = title_candidates[:3]
+
+    category = str(data.get("category") or "").strip()
+    if category not in CATEGORIES:
+        category = CATEGORIES[0]
+
+    related_posts = normalize_related_posts(
+        data.get("related_posts"), allowed_related
+    )
+
     return {
-        "title": data["title"].strip(),
+        "title": title,
+        "title_candidates": title_candidates,
+        "category": category,
         "intro": data["intro"].strip(),
         "sections": normalized_sections,
         "outro": data["outro"].strip(),
+        "related_posts": related_posts,
     }
+
+
+def _with_retry(label: str, fn, *, max_attempts: int = 2):
+    """API/JSON 실패 시 1회 재시도 후 명확한 에러로 종료합니다."""
+    last_error: Exception | None = None
+    for attempt in range(1, max_attempts + 1):
+        try:
+            return fn()
+        except Exception as exc:  # noqa: BLE001 — 재시도 후 사용자용 메시지로 변환
+            last_error = exc
+            if attempt < max_attempts:
+                print(
+                    f"경고: {label} 실패 (시도 {attempt}/{max_attempts}): {exc}",
+                    file=sys.stderr,
+                )
+    assert last_error is not None
+    raise RuntimeError(
+        f"{label}에 실패했습니다 (재시도 {max_attempts}회 모두 실패): {last_error}"
+    ) from last_error
 
 
 def generate_draft_with_retry(
@@ -176,38 +661,90 @@ def generate_draft_with_retry(
     model: str,
     prompt_template: str,
     api_key: str,
+    blog_posts: list[dict[str, str]] | None = None,
     max_attempts: int = 2,
 ) -> dict[str, Any]:
-    """API/JSON 실패 시 1회 재시도 후 명확한 에러로 종료하도록 호출합니다."""
-    last_error: Exception | None = None
-    for attempt in range(1, max_attempts + 1):
-        try:
-            return generate_draft(
-                topic,
-                notes,
-                model=model,
-                prompt_template=prompt_template,
-                api_key=api_key,
-            )
-        except Exception as exc:  # noqa: BLE001 — 재시도 후 사용자용 메시지로 변환
-            last_error = exc
-            if attempt < max_attempts:
-                print(
-                    f"경고: 초안 생성 실패 (시도 {attempt}/{max_attempts}): {exc}",
-                    file=sys.stderr,
-                )
-    assert last_error is not None
-    raise RuntimeError(
-        f"초안 생성에 실패했습니다 (재시도 {max_attempts}회 모두 실패): {last_error}"
-    ) from last_error
+    """초안 생성 API/JSON 실패 시 1회 재시도합니다."""
+    return _with_retry(
+        "초안 생성",
+        lambda: generate_draft(
+            topic,
+            notes,
+            model=model,
+            prompt_template=prompt_template,
+            api_key=api_key,
+            blog_posts=blog_posts,
+        ),
+        max_attempts=max_attempts,
+    )
+
+
+def revise_draft_with_retry(
+    request: str,
+    latest: dict[str, Any],
+    *,
+    model: str,
+    prompt_template: str,
+    api_key: str,
+    titles_only: bool = False,
+    blog_posts: list[dict[str, str]] | None = None,
+    max_attempts: int = 2,
+) -> tuple[dict[str, Any], str]:
+    """수정 API/JSON 실패 시 1회 재시도합니다."""
+    return _with_retry(
+        "초안 수정",
+        lambda: revise_draft(
+            request,
+            latest,
+            model=model,
+            prompt_template=prompt_template,
+            api_key=api_key,
+            titles_only=titles_only,
+            blog_posts=blog_posts,
+        ),
+        max_attempts=max_attempts,
+    )
 
 
 # ---------------------------------------------------------------------------
 # 렌더링 / 마크다운 정리
 # ---------------------------------------------------------------------------
 
+def strip_inline_tags(text: str) -> str:
+    """txt용: <b>/<hl> 및 기타 태그를 제거하고 내용만 남깁니다."""
+    text = re.sub(r"<b>(.*?)</b>", r"\1", text, flags=re.I | re.DOTALL)
+    text = re.sub(r"<hl>(.*?)</hl>", r"\1", text, flags=re.I | re.DOTALL)
+    text = re.sub(r"<[^>]+>", "", text)
+    return text
+
+
+def html_escape_text(text: str) -> str:
+    return xml_escape(text, {"\"": "&quot;", "'": "&#39;"})
+
+
+def html_inline(text: str) -> str:
+    """허용 태그 <b>/<hl>만 HTML로 변환하고 나머지는 이스케이프합니다."""
+    pattern = re.compile(r"<(b|hl)>(.*?)</\1>", re.I | re.DOTALL)
+    parts: list[str] = []
+    pos = 0
+    for match in pattern.finditer(text):
+        parts.append(html_escape_text(text[pos:match.start()]))
+        tag = match.group(1).lower()
+        inner = html_inline(match.group(2))
+        if tag == "b":
+            parts.append(f"<b>{inner}</b>")
+        else:
+            parts.append(
+                f'<span style="{HIGHLIGHT_STYLE}">{inner}</span>'
+            )
+        pos = match.end()
+    parts.append(html_escape_text(text[pos:]))
+    # 남은 기타 태그는 이스케이프된 채로 두되, 실수로 남은 raw 태그 제거
+    return "".join(parts)
+
+
 def clean_markdown(text: str) -> str:
-    """스마트에디터용으로 마크다운 잔여물을 일반 텍스트로 정리합니다."""
+    """스마트에디터용으로 마크다운·금지 태그 잔여물을 일반 텍스트로 정리합니다."""
     lines: list[str] = []
     for line in text.splitlines():
         # 제목 마크다운 (# ...) → 내용만
@@ -226,18 +763,37 @@ def clean_markdown(text: str) -> str:
     text = re.sub(r"__(.+?)__", r"\1", text)
     text = text.replace("**", "").replace("__", "")
 
+    # <b>/<hl> 및 기타 HTML 태그 제거 (내용은 유지)
+    text = strip_inline_tags(text)
+
     # 연속 빈 줄 과다 정리 (3줄 이상 → 2줄)
     text = re.sub(r"\n{3,}", "\n\n", text)
     return text.strip() + "\n"
 
 
-def render_post(draft: dict[str, Any], style: dict[str, Any]) -> str:
+def _is_ordered_list(items: list[str]) -> bool:
+    if not items:
+        return False
+    return all(re.match(r"^\d+[\.\)]\s+", strip_inline_tags(item)) for item in items)
+
+
+def _strip_list_marker(item: str) -> str:
+    return re.sub(r"^\d+[\.\)]\s+", "", item).strip()
+
+
+def render_post(
+    draft: dict[str, Any],
+    style: dict[str, Any],
+    *,
+    changes_summary: str | None = None,
+) -> str:
     """JSON 초안 + style.yaml → 붙여넣기용 일반 텍스트.
 
     기본 규칙:
     - 소제목·Q&A(목록) 줄: Gemini 텍스트 그대로 (이모지 포함, 렌더러가 기호 추가 안 함)
     - 소제목 앞뒤 빈 줄, 문단 사이 빈 줄은 style.yaml
     - 이미지 위치 표시는 style에서 끈 경우 생략
+    - 맨 위 게시판 줄, 수정본이면 "바뀐 곳: ..." (제목 후보 위)
     """
     heading_cfg = style.get("heading") or {}
     para_cfg = style.get("paragraph") or {}
@@ -311,8 +867,123 @@ def render_post(draft: dict[str, Any], style: dict[str, Any]) -> str:
         ensure_trailing_blanks(blank_between)
         lines.append(outro)
 
-    raw = "\n".join(lines)
-    return clean_markdown(raw)
+    body = clean_markdown("\n".join(lines))
+
+    candidates = draft.get("title_candidates")
+    if not isinstance(candidates, list):
+        candidates = []
+    candidates = [str(c).strip() for c in candidates if str(c).strip()]
+    if not candidates and title:
+        candidates = [title]
+
+    header_parts: list[str] = []
+    category = str(draft.get("category") or "").strip()
+    if category:
+        header_parts.append(f"{BOARD_PREFIX} {category}")
+        header_parts.append("")
+    summary = (changes_summary or "").strip()
+    if summary:
+        header_parts.append(f"{CHANGES_PREFIX} {summary}")
+        header_parts.append("")
+    header_parts.extend(candidates)
+    header = "\n".join(header_parts) + f"\n\n{TITLE_CANDIDATES_SEPARATOR}\n\n"
+    return header + body
+
+
+def render_post_html(draft: dict[str, Any], style: dict[str, Any]) -> str:
+    """네이버 PC 에디터 붙여넣기용 HTML 조각 (html/body 없음).
+
+    - 문단 사이 빈 줄 1개, 소제목 앞 2개·뒤 1개 (<p><br></p>)
+    - 본문 글자 크기 미지정, 소제목만 24px
+    - 제목 후보·게시판·바뀐 곳 줄은 넣지 않음
+    - 섹션 구분선은 style.section_divider (기본 끔)
+    - 본문 끝 → <hr> → 함께보면 좋은글 → lead+빈줄
+    """
+    image_cfg = style.get("image_placeholder") or {}
+    divider_cfg = style.get("section_divider") or {}
+    image_enabled = bool(image_cfg.get("enabled", False))
+    image_text = str(image_cfg.get("text", "[이미지]"))
+    section_hr = bool(divider_cfg.get("enabled", False))
+
+    chunks: list[str] = []
+
+    def add_blank(n: int = 1) -> None:
+        for _ in range(n):
+            chunks.append(HTML_BLANK)
+
+    def add_paragraph(text: str) -> None:
+        chunks.append(f"<p>{html_inline(text)}</p>")
+
+    def add_heading(text: str) -> None:
+        chunks.append(
+            f'<p><span style="font-size:24px;"><b>{html_inline(text)}</b></span></p>'
+        )
+
+    def add_list(items: list[str]) -> None:
+        ordered = _is_ordered_list(items)
+        tag = "ol" if ordered else "ul"
+        chunks.append(f"<{tag}>")
+        for item in items:
+            content = _strip_list_marker(item) if ordered else item
+            chunks.append(f"<li>{html_inline(content)}</li>")
+        chunks.append(f"</{tag}>")
+
+    title = draft.get("title", "").strip()
+    if title:
+        add_heading(title)
+        add_blank(1)
+
+    intro = draft.get("intro", "").strip()
+    if intro:
+        add_paragraph(intro)
+
+    sections = draft.get("sections") or []
+    for idx, section in enumerate(sections):
+        if section_hr and idx > 0:
+            chunks.append("<hr>")
+
+        heading = str(section.get("heading") or "").strip()
+        if heading:
+            add_blank(2)
+            add_heading(heading)
+            add_blank(1)
+
+        para_texts = [
+            p.strip() for p in (section.get("paragraphs") or []) if str(p).strip()
+        ]
+        for i, para in enumerate(para_texts):
+            if i > 0:
+                add_blank(1)
+            add_paragraph(para)
+
+        bullets = [
+            b.strip() for b in (section.get("bullets") or []) if str(b).strip()
+        ]
+        if bullets:
+            if para_texts:
+                add_blank(1)
+            add_list(bullets)
+
+        if image_enabled:
+            add_blank(1)
+            add_paragraph(image_text)
+
+    outro = draft.get("outro", "").strip()
+    if outro:
+        add_blank(1)
+        add_paragraph(outro)
+
+    related = draft.get("related_posts") or []
+    if related:
+        chunks.append("<hr>")
+        add_paragraph(RELATED_SECTION_TITLE)
+        for post in related:
+            lead = str(post.get("lead") or post.get("title") or "").strip()
+            if lead:
+                add_paragraph(lead)
+                add_blank(1)
+
+    return "\n".join(chunks) + ("\n" if chunks else "")
 
 
 def slugify_title(title: str, max_len: int = 40) -> str:
@@ -331,9 +1002,63 @@ def output_path(
     title: str,
     mode: str = DEFAULT_MODE,
     when: date | None = None,
+    version: int = 1,
 ) -> Path:
     day = (when or date.today()).strftime("%Y%m%d")
-    return out_dir / f"{day}-{mode}-{slugify_title(title)}.txt"
+    base = f"{day}-{mode}-{slugify_title(title)}"
+    if version > 1:
+        return out_dir / f"{base}-v{version}.txt"
+    return out_dir / f"{base}.txt"
+
+
+def latest_json_path(out_dir: Path) -> Path:
+    return out_dir / LATEST_JSON_NAME
+
+
+def save_latest(
+    out_dir: Path,
+    *,
+    topic: str,
+    mode: str,
+    notes: str | None,
+    draft: dict[str, Any],
+    version: int,
+    text_path: Path | None = None,
+    changes_summary: str | None = None,
+) -> Path:
+    """가장 최근 글 JSON을 drafts/latest.json에 저장합니다."""
+    payload: dict[str, Any] = {
+        "topic": topic,
+        "mode": mode,
+        "notes": notes,
+        "draft": draft,
+        "version": version,
+        "text_path": str(text_path) if text_path is not None else None,
+    }
+    if changes_summary:
+        payload["changes_summary"] = changes_summary
+    path = latest_json_path(out_dir)
+    path.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    return path
+
+
+def load_latest(out_dir: Path) -> dict[str, Any]:
+    """drafts/latest.json을 읽습니다."""
+    path = latest_json_path(out_dir)
+    if not path.is_file():
+        raise FileNotFoundError(
+            f"최근 글 파일이 없습니다: {path} (먼저 초안을 생성하세요)"
+        )
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"latest.json 파싱 실패: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ValueError("latest.json 루트가 객체가 아닙니다.")
+    return data
 
 
 # ---------------------------------------------------------------------------
@@ -342,20 +1067,42 @@ def output_path(
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Gemini로 네이버 블로그 초안을 생성합니다.",
+        description="Gemini로 네이버 블로그 초안을 생성·수정합니다.",
     )
-    parser.add_argument("topic", help="블로그 글 주제")
+    parser.add_argument(
+        "topic",
+        nargs="?",
+        default=None,
+        help="블로그 글 주제 (--revise 사용 시 생략)",
+    )
     parser.add_argument(
         "--mode",
         choices=MODES,
         default=DEFAULT_MODE,
         help="용도 모드: search(검색 유입) | home(홈·이웃). 기본: search",
     )
-    parser.add_argument(
+    notes_group = parser.add_mutually_exclusive_group()
+    notes_group.add_argument(
         "--notes",
         type=Path,
         default=None,
         help="참고 메모 텍스트 파일 경로",
+    )
+    notes_group.add_argument(
+        "--notes-text",
+        default=None,
+        help="참고 메모 문자열 (--notes와 함께 쓸 수 없음)",
+    )
+    parser.add_argument(
+        "--revise",
+        metavar="REQUEST",
+        default=None,
+        help="drafts/latest.json 기준으로 수정 (파일 지정 불필요)",
+    )
+    parser.add_argument(
+        "--titles-only",
+        action="store_true",
+        help="--revise와 함께: 본문은 유지하고 제목 후보만 다시 생성",
     )
     parser.add_argument(
         "--out-dir",
@@ -381,7 +1128,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=None,
         help="프롬프트 템플릿 파일 (생략 시 prompt_{mode}.txt)",
     )
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.revise is None and not args.topic:
+        parser.error("주제를 주거나 --revise를 사용하세요.")
+    if args.revise is not None and args.topic:
+        parser.error("--revise 사용 시 주제 인자는 넣지 마세요 (latest.json 사용).")
+    if args.titles_only and args.revise is None:
+        parser.error("--titles-only는 --revise와 함께 사용합니다.")
+    return args
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -395,12 +1149,13 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 1
 
-    prompt_path = args.prompt if args.prompt is not None else prompt_path_for_mode(args.mode)
+    out_dir: Path = args.out_dir
+    changes_summary: str | None = None
+    version = 1
 
     try:
         config = load_yaml(args.config)
         style = load_yaml(args.style)
-        prompt_template = load_prompt_template(prompt_path)
     except Exception as exc:  # noqa: BLE001
         print(f"오류: 설정 파일을 읽을 수 없습니다: {exc}", file=sys.stderr)
         return 1
@@ -410,32 +1165,120 @@ def main(argv: list[str] | None = None) -> int:
         print("오류: config.yaml에 model이 필요합니다.", file=sys.stderr)
         return 1
 
-    notes: str | None = None
-    if args.notes is not None:
+    if args.revise is not None:
         try:
-            notes = args.notes.read_text(encoding="utf-8")
-        except OSError as exc:
-            print(f"오류: 메모 파일을 읽을 수 없습니다: {exc}", file=sys.stderr)
+            latest = load_latest(out_dir)
+        except (OSError, ValueError, FileNotFoundError) as exc:
+            print(f"오류: {exc}", file=sys.stderr)
+            return 1
+
+        mode = str(latest.get("mode") or DEFAULT_MODE)
+        if mode not in MODES:
+            print(f"오류: latest.json의 mode가 올바르지 않습니다: {mode}", file=sys.stderr)
+            return 1
+        topic = str(latest.get("topic") or "")
+        notes = latest.get("notes") if isinstance(latest.get("notes"), str) else None
+        try:
+            prev_version = int(latest.get("version") or 1)
+        except (TypeError, ValueError):
+            prev_version = 1
+        version = prev_version + 1
+
+        try:
+            prompt_template = load_system_instructions(
+                mode,
+                mode_prompt_path=args.prompt,
+            )
+        except FileNotFoundError as exc:
+            print(f"오류: {exc}", file=sys.stderr)
+            return 1
+        except Exception as exc:  # noqa: BLE001
+            print(f"오류: 설정 파일을 읽을 수 없습니다: {exc}", file=sys.stderr)
+            return 1
+
+        blog_posts = fetch_blog_posts()
+        try:
+            draft, changes_summary = revise_draft_with_retry(
+                args.revise,
+                latest,
+                model=model,
+                prompt_template=prompt_template,
+                api_key=api_key,
+                titles_only=args.titles_only,
+                blog_posts=blog_posts,
+            )
+            text = render_post(
+                draft, style, changes_summary=changes_summary
+            )
+            html = render_post_html(draft, style)
+        except Exception as exc:  # noqa: BLE001
+            print(f"오류: {exc}", file=sys.stderr)
+            return 1
+    else:
+        mode = args.mode
+        topic = args.topic
+        notes = None
+        if args.notes_text is not None:
+            notes = args.notes_text
+        elif args.notes is not None:
+            try:
+                notes = args.notes.read_text(encoding="utf-8")
+            except OSError as exc:
+                print(f"오류: 메모 파일을 읽을 수 없습니다: {exc}", file=sys.stderr)
+                return 1
+
+        try:
+            prompt_template = load_system_instructions(
+                mode,
+                mode_prompt_path=args.prompt,
+            )
+        except FileNotFoundError as exc:
+            print(f"오류: {exc}", file=sys.stderr)
+            return 1
+        except Exception as exc:  # noqa: BLE001
+            print(f"오류: 설정 파일을 읽을 수 없습니다: {exc}", file=sys.stderr)
+            return 1
+
+        blog_posts = fetch_blog_posts()
+        try:
+            draft = generate_draft_with_retry(
+                topic,
+                notes,
+                model=model,
+                prompt_template=prompt_template,
+                api_key=api_key,
+                blog_posts=blog_posts,
+            )
+            text = render_post(draft, style)
+            html = render_post_html(draft, style)
+        except Exception as exc:  # noqa: BLE001
+            print(f"오류: {exc}", file=sys.stderr)
             return 1
 
     try:
-        draft = generate_draft_with_retry(
-            args.topic,
-            notes,
-            model=model,
-            prompt_template=prompt_template,
-            api_key=api_key,
-        )
-        text = render_post(draft, style)
-    except Exception as exc:  # noqa: BLE001
-        print(f"오류: {exc}", file=sys.stderr)
-        return 1
-
-    out_dir: Path = args.out_dir
-    try:
         out_dir.mkdir(parents=True, exist_ok=True)
-        path = output_path(out_dir, draft["title"], mode=args.mode)
+        path = output_path(
+            out_dir, draft["title"], mode=mode, version=version
+        )
         path.write_text(text, encoding="utf-8")
+        html_path = path.with_suffix(".html")
+        html_path.write_text(html, encoding="utf-8")
+        preview_path = write_preview_html(
+            out_dir, html, title=draft.get("title") or "미리보기"
+        )
+        links_path = write_links_txt(
+            out_dir, draft.get("related_posts") or []
+        )
+        save_latest(
+            out_dir,
+            topic=topic or draft["title"],
+            mode=mode,
+            notes=notes,
+            draft=draft,
+            version=version,
+            text_path=path,
+            changes_summary=changes_summary,
+        )
     except OSError as exc:
         print(f"오류: 결과 파일을 저장할 수 없습니다: {exc}", file=sys.stderr)
         return 1
@@ -445,6 +1288,10 @@ def main(argv: list[str] | None = None) -> int:
     if not text.endswith("\n"):
         sys.stdout.write("\n")
     print(f"\n저장됨: {path}", file=sys.stderr)
+    print(f"html: {html_path}", file=sys.stderr)
+    print(f"preview: {preview_path}", file=sys.stderr)
+    print(f"links: {links_path}", file=sys.stderr)
+    print(f"latest: {latest_json_path(out_dir)}", file=sys.stderr)
     return 0
 
 

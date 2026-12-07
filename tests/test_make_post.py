@@ -13,8 +13,27 @@ import make_post as mp
 ROOT = Path(__file__).resolve().parents[1]
 
 
+SAMPLE_RELATED = [
+    {
+        "title": "커피 추출 팁",
+        "url": "https://blog.naver.com/life_note26/1",
+        "lead": "집에서 커피 맛내는 짧은 팁",
+    },
+    {
+        "title": "주말 장보기",
+        "url": "https://blog.naver.com/life_note26/2",
+        "lead": "장보기 동선만 정리해 둔 글",
+    },
+]
+
 SAMPLE_DRAFT = {
     "title": "주말 브런치 집에서 만들기",
+    "title_candidates": [
+        "주말 브런치 집에서 만들기",
+        "집에서 하는 주말 브런치",
+        "카페 대신 집 브런치",
+    ],
+    "category": "생활정보와 뉴스",
     "intro": "주말에 카페 줄 서기 싫다면, 집에서도 충분히 분위기 나게 만들 수 있어요.",
     "sections": [
         {
@@ -38,11 +57,18 @@ SAMPLE_DRAFT = {
         },
     ],
     "outro": "다음에는 커피까지 맞춰 보는 법을 적어 볼게요.",
+    "related_posts": list(SAMPLE_RELATED),
 }
 
 # 검색 유입용: 정보형 소제목, 체크형 목록 (렌더러가 기호를 붙이지 않음)
 SEARCH_DRAFT = {
     "title": "주말 브런치 재료 고르는 법",
+    "title_candidates": [
+        "주말 브런치 재료 고르는 법",
+        "브런치 재료 체크리스트",
+        "브런치 장보기 총정리",
+    ],
+    "category": "생활정보와 뉴스",
     "intro": "검색으로 들어오셨다면, 먼저 사야 할 재료만 짧게 정리해 드릴게요.",
     "sections": [
         {
@@ -68,11 +94,18 @@ SEARCH_DRAFT = {
         },
     ],
     "outro": "다음 글에서는 레시피 순서만 따로 정리해 볼게요.",
+    "related_posts": [],
 }
 
 # 홈·이웃용: 이모지 소제목 + Q&A 줄 그대로
 HOME_DRAFT = {
     "title": "주말에 집에서 브런치 해 봤어요",
+    "title_candidates": [
+        "주말에 집에서 브런치 해 봤어요",
+        "집 식탁을 카페처럼",
+        "웨이팅 싫어서 집 브런치",
+    ],
+    "category": "워킹맘의 초등육아",
     "intro": "카페 웨이팅이 싫어서, 이번 주말엔 집 식탁을 카페처럼 차려 봤어요.",
     "sections": [
         {
@@ -97,7 +130,14 @@ HOME_DRAFT = {
         },
     ],
     "outro": "만들어 보셨다면 댓글로 알려 주세요.",
+    "related_posts": [],
 }
+
+
+def _body_after_separator(text: str) -> str:
+    marker = f"\n\n{mp.TITLE_CANDIDATES_SEPARATOR}\n\n"
+    assert marker in text
+    return text.split(marker, 1)[1]
 
 
 @pytest.fixture
@@ -107,24 +147,25 @@ def default_style() -> dict:
 
 def test_render_post_basic_layout(default_style):
     text = mp.render_post(SAMPLE_DRAFT, default_style)
+    body = _body_after_separator(text)
 
-    assert text.startswith("주말 브런치 집에서 만들기\n")
-    assert "주말에 카페 줄 서기 싫다면" in text
-    assert "\n재료는 단순하게\n" in text
-    assert "\n플레이팅 팁\n" in text
-    assert "다음에는 커피까지" in text
+    assert body.startswith("주말 브런치 집에서 만들기\n")
+    assert "주말에 카페 줄 서기 싫다면" in body
+    assert "\n재료는 단순하게\n" in body
+    assert "\n플레이팅 팁\n" in body
+    assert "다음에는 커피까지" in body
 
     # 목록 기호 없음
-    assert "- 사워도우" not in text
-    assert "* 사워도우" not in text
-    assert "사워도우나 식빵\n달걀 2~3개\n아보카도나 토마토" in text
+    assert "- 사워도우" not in body
+    assert "* 사워도우" not in body
+    assert "사워도우나 식빵\n달걀 2~3개\n아보카도나 토마토" in body
 
     # 이미지 플레이스홀더 없음
-    assert "[이미지]" not in text
+    assert "[이미지]" not in body
 
     # 소제목 앞뒤·문단 사이 빈 줄
-    assert "\n\n재료는 단순하게\n\n" in text
-    assert "빵, 계란, 채소만 있어도 충분해요.\n\n미리 씻어 두면" in text
+    assert "\n\n재료는 단순하게\n\n" in body
+    assert "빵, 계란, 채소만 있어도 충분해요.\n\n미리 씻어 두면" in body
 
 
 def test_render_post_no_image_by_default(default_style):
@@ -142,29 +183,69 @@ def test_render_post_image_when_enabled(default_style):
 def test_render_search_mode_passthrough(default_style):
     """search 모드: 소제목·Q&A를 Gemini 텍스트 그대로, 렌더러 기호 없음."""
     text = mp.render_post(SEARCH_DRAFT, default_style)
+    body = _body_after_separator(text)
 
-    assert text.startswith("주말 브런치 재료 고르는 법\n")
-    assert "\n필수 재료 체크리스트\n\n" in text
-    assert "\n자주 하는 질문\n\n" in text
-    assert "사워도우 또는 식빵 1봉\n달걀 2~3개\n아보카도 또는 토마토" in text
-    assert "Q. 달걀은 몇 개가 적당한가요?\nA. 1인분 기준 2~3개면 충분합니다." in text
+    assert body.startswith("주말 브런치 재료 고르는 법\n")
+    assert "\n필수 재료 체크리스트\n\n" in body
+    assert "\n자주 하는 질문\n\n" in body
+    assert "사워도우 또는 식빵 1봉\n달걀 2~3개\n아보카도 또는 토마토" in body
+    assert "Q. 달걀은 몇 개가 적당한가요?\nA. 1인분 기준 2~3개면 충분합니다." in body
     # 렌더러가 -, · 등을 붙이지 않음
-    assert "- 사워도우" not in text
-    assert "· 사워도우" not in text
-    assert "* 사워도우" not in text
+    assert "- 사워도우" not in body
+    assert "· 사워도우" not in body
+    assert "* 사워도우" not in body
 
 
 def test_render_home_mode_passthrough(default_style):
     """home 모드: 이모지 소제목·Q&A·팁 줄을 Gemini 그대로 보존."""
     text = mp.render_post(HOME_DRAFT, default_style)
+    body = _body_after_separator(text)
 
-    assert text.startswith("주말에 집에서 브런치 해 봤어요\n")
-    assert "\n🍳 재료는 이렇게\n\n" in text
-    assert "\n💬 자주 묻는 질문\n\n" in text
-    assert "✨ 사워도우나 식빵\n✨ 달걀 2~3개" in text
-    assert "Q. 계란은 몇 개가 좋아요?\nA. 2~3개면 충분해요 😊" in text
-    assert "- ✨" not in text
-    assert "· Q." not in text
+    assert body.startswith("주말에 집에서 브런치 해 봤어요\n")
+    assert "\n🍳 재료는 이렇게\n\n" in body
+    assert "\n💬 자주 묻는 질문\n\n" in body
+    assert "✨ 사워도우나 식빵\n✨ 달걀 2~3개" in body
+    assert "Q. 계란은 몇 개가 좋아요?\nA. 2~3개면 충분해요 😊" in body
+    assert "- ✨" not in body
+    assert "· Q." not in body
+
+
+def test_render_title_candidates_three_and_separator(default_style):
+    """게시판 줄 + 후보 3개, 빈 줄·구분선·빈 줄 뒤에 본문(title) 시작."""
+    text = mp.render_post(SAMPLE_DRAFT, default_style)
+    header, body = text.split(f"\n\n{mp.TITLE_CANDIDATES_SEPARATOR}\n\n", 1)
+
+    assert text.startswith(f"게시판: {SAMPLE_DRAFT['category']}\n\n")
+    assert header.splitlines() == [
+        f"게시판: {SAMPLE_DRAFT['category']}",
+        "",
+        *SAMPLE_DRAFT["title_candidates"],
+    ]
+    assert body.startswith("주말 브런치 집에서 만들기\n")
+    assert text.index(mp.TITLE_CANDIDATES_SEPARATOR) < text.index(
+        "주말에 카페 줄 서기 싫다면"
+    )
+
+
+def test_normalize_title_candidates_missing_uses_title():
+    draft = dict(SAMPLE_DRAFT)
+    draft.pop("title_candidates", None)
+    data = mp.normalize_draft(draft)
+    assert data["title_candidates"] == [SAMPLE_DRAFT["title"]]
+
+
+def test_normalize_title_candidates_empty_uses_title():
+    draft = dict(SAMPLE_DRAFT)
+    draft["title_candidates"] = []
+    data = mp.normalize_draft(draft)
+    assert data["title_candidates"] == [SAMPLE_DRAFT["title"]]
+
+
+def test_normalize_title_candidates_excess_keeps_first_three():
+    draft = dict(SAMPLE_DRAFT)
+    draft["title_candidates"] = ["하나", "둘", "셋", "넷", "다섯"]
+    data = mp.normalize_draft(draft)
+    assert data["title_candidates"] == ["하나", "둘", "셋"]
 
 
 def test_prompt_path_for_mode():
@@ -174,6 +255,34 @@ def test_prompt_path_for_mode():
     assert mp.prompt_path_for_mode("home").is_file()
     with pytest.raises(ValueError, match="모드"):
         mp.prompt_path_for_mode("other")
+
+
+def test_load_system_instructions_order_voice_then_mode():
+    """시스템 지침은 style_voice.txt 다음에 모드 프롬프트 순서."""
+    voice = mp.load_prompt_template(mp.style_voice_path()).rstrip()
+    home = mp.load_prompt_template(mp.prompt_path_for_mode("home")).rstrip()
+    search = mp.load_prompt_template(mp.prompt_path_for_mode("search")).rstrip()
+
+    combined_home = mp.load_system_instructions("home")
+    combined_search = mp.load_system_instructions("search")
+
+    assert combined_home.startswith(voice)
+    assert home in combined_home
+    assert combined_home.index(voice) < combined_home.index(home)
+
+    assert combined_search.startswith(voice)
+    assert search in combined_search
+    assert combined_search.index(voice) < combined_search.index(search)
+
+    assert "공통 말투" in combined_home
+    assert "홈판 모드" in combined_home
+    assert "통합검색 모드" in combined_search
+
+
+def test_load_system_instructions_missing_style_voice(tmp_path):
+    (tmp_path / "prompt_home.txt").write_text("home only", encoding="utf-8")
+    with pytest.raises(FileNotFoundError, match="style_voice"):
+        mp.load_system_instructions("home", root=tmp_path)
 
 
 @pytest.mark.parametrize(
@@ -205,6 +314,8 @@ def test_clean_markdown_heading_lines_only_at_start():
 def test_render_strips_markdown_leftovers(default_style):
     draft = {
         "title": "**주말** 브런치",
+        "title_candidates": ["집에서 브런치", "주말 브런치 후기", "카페 대신 집"],
+        "category": "생활정보와 뉴스",
         "intro": "카페 [링크](https://example.com) 대신 집에서.",
         "sections": [
             {
@@ -214,17 +325,19 @@ def test_render_strips_markdown_leftovers(default_style):
             }
         ],
         "outro": "끝.",
+        "related_posts": [],
     }
     text = mp.render_post(draft, default_style)
-    assert "**" not in text
-    assert "__" not in text
-    assert "`" not in text
-    assert "](" not in text
-    assert text.startswith("주말 브런치\n")
-    assert "\n재료\n" in text
-    assert "빵과 계란이면 충분해요." in text
-    assert "중요: 신선한 재료" in text
-    assert "링크 https://example.com" in text
+    body = _body_after_separator(text)
+    assert "**" not in body
+    assert "__" not in body
+    assert "`" not in body
+    assert "](" not in body
+    assert body.startswith("주말 브런치\n")
+    assert "\n재료\n" in body
+    assert "빵과 계란이면 충분해요." in body
+    assert "중요: 신선한 재료" in body
+    assert "링크 https://example.com" in body
 
 
 def test_normalize_draft_requires_sections():
@@ -237,7 +350,18 @@ def test_normalize_draft_requires_sections():
 def test_normalize_draft_ok():
     data = mp.normalize_draft(SAMPLE_DRAFT)
     assert data["title"] == SAMPLE_DRAFT["title"]
+    assert data["title_candidates"] == SAMPLE_DRAFT["title_candidates"]
+    assert data["category"] == SAMPLE_DRAFT["category"]
+    assert data["related_posts"] == SAMPLE_DRAFT["related_posts"]
     assert len(data["sections"]) == 2
+
+
+def test_schema_includes_title_candidates_description():
+    field = mp.POST_SCHEMA["properties"]["title_candidates"]
+    assert field["description"] == "제목 규칙을 따른 제목 후보 3개"
+    assert field["minItems"] == 3
+    assert field["maxItems"] == 3
+    assert "title_candidates" in mp.POST_SCHEMA["required"]
 
 
 def test_slugify_and_output_path(tmp_path):
@@ -258,6 +382,15 @@ def test_slugify_and_output_path(tmp_path):
         when=date(2026, 3, 15),
     )
     assert search_path.name == "20260315-search-재료-고르는-법.txt"
+
+    v2 = mp.output_path(
+        tmp_path,
+        "재료 고르는 법",
+        mode="search",
+        when=date(2026, 3, 15),
+        version=2,
+    )
+    assert v2.name == "20260315-search-재료-고르는-법-v2.txt"
 
 
 def test_build_prompt_with_and_without_notes():
@@ -347,7 +480,10 @@ def test_generate_draft_with_retry_fails_after_two_attempts():
 def test_main_writes_file_and_prints(tmp_path, capsys, monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
 
-    with patch.object(mp, "generate_draft_with_retry", return_value=SAMPLE_DRAFT):
+    with (
+        patch.object(mp, "fetch_blog_posts", return_value=[]),
+        patch.object(mp, "generate_draft_with_retry", return_value=SAMPLE_DRAFT),
+    ):
         code = mp.main(
             [
                 "주말 브런치",
@@ -365,20 +501,42 @@ def test_main_writes_file_and_prints(tmp_path, capsys, monkeypatch):
     assert code == 0
     out = capsys.readouterr().out
     assert "주말 브런치 집에서 만들기" in out
+    assert out.startswith("게시판: 생활정보와 뉴스\n")
     files = list(tmp_path.glob("*-search-주말-브런치-집에서-만들기.txt"))
     assert len(files) == 1
     assert files[0].read_text(encoding="utf-8") == out
+    html_files = list(tmp_path.glob("*-search-주말-브런치-집에서-만들기.html"))
+    assert len(html_files) == 1
+    html = html_files[0].read_text(encoding="utf-8")
+    assert "게시판:" not in html
+    assert "👇 함께보면 좋은글" in html
+    preview = (tmp_path / "preview.html").read_text(encoding="utf-8")
+    assert "<!DOCTYPE html>" in preview
+    assert "👇 함께보면 좋은글" in preview
+    links = (tmp_path / "links.txt").read_text(encoding="utf-8")
+    assert links == (
+        "https://blog.naver.com/life_note26/1\n"
+        "https://blog.naver.com/life_note26/2\n"
+    )
+    latest = json.loads((tmp_path / "latest.json").read_text(encoding="utf-8"))
+    assert latest["topic"] == "주말 브런치"
+    assert latest["mode"] == "search"
+    assert latest["version"] == 1
+    assert latest["draft"]["title"] == SAMPLE_DRAFT["title"]
 
 
 def test_main_home_mode_filename_and_prompt(tmp_path, capsys, monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
     captured: dict = {}
 
-    def fake_generate(topic, notes, *, model, prompt_template, api_key):
+    def fake_generate(topic, notes, *, model, prompt_template, api_key, **kwargs):
         captured["prompt_template"] = prompt_template
         return HOME_DRAFT
 
-    with patch.object(mp, "generate_draft_with_retry", side_effect=fake_generate):
+    with (
+        patch.object(mp, "fetch_blog_posts", return_value=[]),
+        patch.object(mp, "generate_draft_with_retry", side_effect=fake_generate),
+    ):
         code = mp.main(
             [
                 "브런치",
@@ -390,7 +548,12 @@ def test_main_home_mode_filename_and_prompt(tmp_path, capsys, monkeypatch):
         )
 
     assert code == 0
-    assert "홈·이웃" in captured["prompt_template"] or "이모지" in captured["prompt_template"]
+    # style_voice + home 모드 프롬프트가 합쳐져 전달됨
+    assert "공통 말투" in captured["prompt_template"]
+    assert "홈판 모드" in captured["prompt_template"] or "이모지" in captured["prompt_template"]
+    assert captured["prompt_template"].index("공통 말투") < captured["prompt_template"].index(
+        "홈판 모드" if "홈판 모드" in captured["prompt_template"] else "이모지"
+    )
     out = capsys.readouterr().out
     assert "🍳 재료는 이렇게" in out
     files = list(tmp_path.glob("*-home-주말에-집에서-브런치-해-봤어요.txt"))
@@ -402,3 +565,412 @@ def test_main_missing_api_key(monkeypatch, capsys):
     code = mp.main(["주제"])
     assert code == 1
     assert "GEMINI_API_KEY" in capsys.readouterr().err
+
+
+def test_main_notes_text_passes_to_generate(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+    captured: dict = {}
+
+    def fake_generate(topic, notes, *, model, prompt_template, api_key, **kwargs):
+        captured["notes"] = notes
+        return SAMPLE_DRAFT
+
+    with (
+        patch.object(mp, "fetch_blog_posts", return_value=[]),
+        patch.object(mp, "generate_draft_with_retry", side_effect=fake_generate),
+    ):
+        code = mp.main(
+            [
+                "브런치",
+                "--notes-text",
+                "원두는 중배전",
+                "--out-dir",
+                str(tmp_path),
+            ]
+        )
+
+    assert code == 0
+    assert captured["notes"] == "원두는 중배전"
+
+
+def test_main_notes_file_passes_to_generate(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+    notes_file = tmp_path / "memo.txt"
+    notes_file.write_text("파일 메모 내용", encoding="utf-8")
+    captured: dict = {}
+
+    def fake_generate(topic, notes, *, model, prompt_template, api_key, **kwargs):
+        captured["notes"] = notes
+        return SAMPLE_DRAFT
+
+    with (
+        patch.object(mp, "fetch_blog_posts", return_value=[]),
+        patch.object(mp, "generate_draft_with_retry", side_effect=fake_generate),
+    ):
+        code = mp.main(
+            [
+                "브런치",
+                "--notes",
+                str(notes_file),
+                "--out-dir",
+                str(tmp_path / "out"),
+            ]
+        )
+
+    assert code == 0
+    assert captured["notes"] == "파일 메모 내용"
+
+
+def test_parse_args_notes_and_notes_text_mutually_exclusive():
+    with pytest.raises(SystemExit):
+        mp.parse_args(
+            [
+                "주제",
+                "--notes",
+                "memo.txt",
+                "--notes-text",
+                "인라인 메모",
+            ]
+        )
+
+
+def test_extract_quoted_phrases():
+    phrases = mp.extract_quoted_phrases(
+        '이 문장 "빵, 계란, 채소만 있어도 충분해요."을 부드럽게, 「미리 씻어」도 손봐줘'
+    )
+    assert "빵, 계란, 채소만 있어도 충분해요." in phrases
+    assert "미리 씻어" in phrases
+
+
+def test_render_post_with_changes_summary(default_style):
+    text = mp.render_post(
+        SAMPLE_DRAFT, default_style, changes_summary="도입 문장 톤 완화"
+    )
+    assert text.startswith("게시판: 생활정보와 뉴스\n\n바뀐 곳: 도입 문장 톤 완화\n\n")
+    assert "바뀐 곳: 도입 문장 톤 완화\n\n주말 브런치 집에서 만들기\n" in text
+    body = _body_after_separator(text)
+    assert body.startswith("주말 브런치 집에서 만들기\n")
+
+
+def test_save_and_load_latest(tmp_path):
+    path = mp.save_latest(
+        tmp_path,
+        topic="브런치",
+        mode="home",
+        notes="메모",
+        draft=SAMPLE_DRAFT,
+        version=1,
+        text_path=tmp_path / "out.txt",
+    )
+    assert path.name == "latest.json"
+    loaded = mp.load_latest(tmp_path)
+    assert loaded["topic"] == "브런치"
+    assert loaded["mode"] == "home"
+    assert loaded["notes"] == "메모"
+    assert loaded["version"] == 1
+    assert loaded["draft"]["title"] == SAMPLE_DRAFT["title"]
+
+
+def test_build_revise_prompt_includes_quoted_priority():
+    prompt = mp.build_revise_prompt(
+        "주제: {topic}\n{notes_block}규칙",
+        topic="브런치",
+        notes=None,
+        draft=SAMPLE_DRAFT,
+        request='문장 "빵, 계란, 채소만 있어도 충분해요."를 짧게',
+    )
+    assert "빵, 계란, 채소만 있어도 충분해요." in prompt
+    assert "본문에서 발견" in prompt
+    assert "요청한 부분만" in prompt
+    assert SAMPLE_DRAFT["title"] in prompt
+
+
+def test_main_revise_uses_latest_and_writes_version(tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+    mp.save_latest(
+        tmp_path,
+        topic="주말 브런치",
+        mode="search",
+        notes=None,
+        draft=SAMPLE_DRAFT,
+        version=1,
+    )
+    revised = dict(SAMPLE_DRAFT)
+    revised["intro"] = "집에서도 분위기 나게 만들 수 있어요."
+    captured: dict = {}
+
+    def fake_revise(request, latest, *, model, prompt_template, api_key, titles_only=False, **kwargs):
+        captured["request"] = request
+        captured["titles_only"] = titles_only
+        captured["mode_in_prompt"] = "검색" in prompt_template or "search" in prompt_template.lower() or "통합검색" in prompt_template
+        return revised, "도입 문장 짧게"
+
+    with (
+        patch.object(mp, "fetch_blog_posts", return_value=[]),
+        patch.object(mp, "revise_draft_with_retry", side_effect=fake_revise),
+    ):
+        code = mp.main(
+            [
+                "--revise",
+                '문장 "주말에 카페 줄 서기 싫다면"을 짧게',
+                "--out-dir",
+                str(tmp_path),
+            ]
+        )
+
+    assert code == 0
+    assert captured["request"].startswith("문장")
+    assert captured["titles_only"] is False
+    assert captured["mode_in_prompt"] is True
+    out = capsys.readouterr().out
+    assert out.startswith("게시판: 생활정보와 뉴스\n\n바뀐 곳: 도입 문장 짧게\n")
+    files = list(tmp_path.glob("*-search-주말-브런치-집에서-만들기-v2.txt"))
+    assert len(files) == 1
+    latest = json.loads((tmp_path / "latest.json").read_text(encoding="utf-8"))
+    assert latest["version"] == 2
+    assert latest["draft"]["intro"] == revised["intro"]
+    assert latest["changes_summary"] == "도입 문장 짧게"
+
+
+def test_main_revise_titles_only_keeps_body(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+    mp.save_latest(
+        tmp_path,
+        topic="브런치",
+        mode="home",
+        notes=None,
+        draft=HOME_DRAFT,
+        version=1,
+    )
+    new_titles = {
+        "title": "집 브런치 해 봤어요",
+        "title_candidates": ["집 브런치 해 봤어요", "식탁을 카페처럼", "웨이팅 패스"],
+    }
+
+    def fake_revise(request, latest, *, model, prompt_template, api_key, titles_only=False, **kwargs):
+        assert titles_only is True
+        draft = dict(latest["draft"])
+        draft["title"] = new_titles["title"]
+        draft["title_candidates"] = new_titles["title_candidates"]
+        # 본문 유지 확인용: intro는 원본과 같아야 함
+        assert draft["intro"] == HOME_DRAFT["intro"]
+        return draft, "제목 후보만 다시 생성"
+
+    with (
+        patch.object(mp, "fetch_blog_posts", return_value=[]),
+        patch.object(mp, "revise_draft_with_retry", side_effect=fake_revise),
+    ):
+        code = mp.main(
+            [
+                "--revise",
+                "더 입말스럽게",
+                "--titles-only",
+                "--out-dir",
+                str(tmp_path),
+            ]
+        )
+
+    assert code == 0
+    latest = json.loads((tmp_path / "latest.json").read_text(encoding="utf-8"))
+    assert latest["version"] == 2
+    assert latest["draft"]["title"] == "집 브런치 해 봤어요"
+    assert latest["draft"]["intro"] == HOME_DRAFT["intro"]
+    assert latest["draft"]["sections"] == HOME_DRAFT["sections"]
+    files = list(tmp_path.glob("*-home-집-브런치-해-봤어요-v2.txt"))
+    assert len(files) == 1
+    text = files[0].read_text(encoding="utf-8")
+    assert text.startswith("게시판: 워킹맘의 초등육아\n\n바뀐 곳: 제목 후보만 다시 생성\n")
+    assert "집 브런치 해 봤어요" in text
+    assert "식탁을 카페처럼" in text
+
+
+def test_revise_draft_titles_only_merges_body():
+    latest = {
+        "topic": "브런치",
+        "mode": "home",
+        "notes": None,
+        "draft": HOME_DRAFT,
+        "version": 1,
+    }
+    fake_response = {
+        "title": "새 제목",
+        "title_candidates": ["새 제목", "후보2", "후보3"],
+        "changes_summary": "제목만",
+    }
+    with patch.object(mp, "_generate_json", return_value=fake_response):
+        draft, summary = mp.revise_draft(
+            "제목만",
+            latest,
+            model="m",
+            prompt_template="주제: {topic}\n{notes_block}",
+            api_key="k",
+            titles_only=True,
+        )
+    assert summary == "제목만"
+    assert draft["title"] == "새 제목"
+    assert draft["title_candidates"] == ["새 제목", "후보2", "후보3"]
+    assert draft["intro"] == HOME_DRAFT["intro"]
+    assert draft["sections"] == HOME_DRAFT["sections"]
+    assert draft["outro"] == HOME_DRAFT["outro"]
+
+
+def test_parse_args_revise_without_topic():
+    args = mp.parse_args(["--revise", "도입을 짧게"])
+    assert args.revise == "도입을 짧게"
+    assert args.topic is None
+    assert args.titles_only is False
+
+
+def test_parse_args_titles_only_requires_revise():
+    with pytest.raises(SystemExit):
+        mp.parse_args(["주제", "--titles-only"])
+
+
+def test_main_revise_missing_latest(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+    code = mp.main(["--revise", "고쳐줘", "--out-dir", str(tmp_path)])
+    assert code == 1
+    assert "latest.json" in capsys.readouterr().err
+
+
+def test_render_post_html_spacing_and_related(default_style):
+    draft = dict(SAMPLE_DRAFT)
+    draft["intro"] = "도입에 <b>굵게</b>와 <hl>형광</hl>이 있어요."
+    draft["sections"] = [
+        {
+            "heading": "첫번째",
+            "paragraphs": ["문단1", "문단2"],
+            "bullets": ["1. 하나", "2. 둘"],
+        },
+        {
+            "heading": "두번째",
+            "paragraphs": ["끝 문단"],
+            "bullets": [],
+        },
+    ]
+    html = mp.render_post_html(draft, default_style)
+
+    assert "게시판:" not in html
+    assert "----------" not in html
+    assert '<p><span style="font-size:24px;"><b>' in html
+    assert 'font-size:15' not in html
+    assert "<b>굵게</b>" in html
+    assert 'style="background-color:#fff59d;">형광</span>' in html
+    assert "<ol>" in html and "<li>하나</li>" in html
+    # 문단 사이 빈 줄 1개
+    assert "<p>문단1</p>\n<p><br></p>\n<p>문단2</p>" in html
+    # 소제목 앞 빈 줄 2개
+    assert html.count("<p><br></p>\n<p><br></p>\n<p><span style=\"font-size:24px;\"><b>첫번째</b></span></p>") == 1
+    # 섹션 구분선 기본 off
+    assert html.count("<hr>") == 1
+    assert "👇 함께보면 좋은글" in html
+    assert "<p>집에서 커피 맛내는 짧은 팁</p>\n<p><br></p>" in html
+    # hr는 함께 볼 글 앞에만
+    assert html.index("<hr>") < html.index("👇 함께보면 좋은글")
+
+
+def test_render_post_html_section_divider_optional(default_style):
+    style = dict(default_style)
+    style["section_divider"] = {"enabled": True}
+    html = mp.render_post_html(SAMPLE_DRAFT, style)
+    # 섹션 사이 + 함께 볼 글 앞
+    assert html.count("<hr>") >= 2
+
+
+def test_normalize_related_posts_filters_unknown_urls():
+    allowed = [
+        {"title": "A", "url": "https://blog.naver.com/life_note26/1"},
+        {"title": "B", "url": "https://blog.naver.com/life_note26/2"},
+    ]
+    raw = [
+        {
+            "title": "A",
+            "url": "https://blog.naver.com/life_note26/1",
+            "lead": "소개A",
+        },
+        {
+            "title": "X",
+            "url": "https://evil.example/x",
+            "lead": "버림",
+        },
+        {
+            "title": "B",
+            "url": "https://blog.naver.com/life_note26/2",
+            "lead": "소개B",
+        },
+        {
+            "title": "C",
+            "url": "https://blog.naver.com/life_note26/1",
+            "lead": "초과분",
+        },
+    ]
+    got = mp.normalize_related_posts(raw, allowed)
+    assert len(got) == 2
+    assert got[0]["url"] == "https://blog.naver.com/life_note26/1"
+    assert got[1]["lead"] == "소개B"
+
+
+def test_normalize_related_posts_empty_allowed_clears():
+    assert mp.normalize_related_posts(SAMPLE_RELATED, []) == []
+
+
+def test_fetch_blog_posts_parses_rss_mock():
+    rss = (
+        '<?xml version="1.0"?>'
+        "<rss><channel>"
+        "<item><title>글1</title>"
+        "<link>https://blog.naver.com/life_note26/11</link></item>"
+        "<item><title>글2</title>"
+        "<link>https://blog.naver.com/life_note26/22</link></item>"
+        "</channel></rss>"
+    ).encode("utf-8")
+
+    class FakeResp:
+        def read(self):
+            return rss
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    with patch.object(mp.urllib.request, "urlopen", return_value=FakeResp()):
+        posts = mp.fetch_blog_posts()
+    assert posts == [
+        {"title": "글1", "url": "https://blog.naver.com/life_note26/11"},
+        {"title": "글2", "url": "https://blog.naver.com/life_note26/22"},
+    ]
+
+
+def test_fetch_blog_posts_failure_returns_empty():
+    with patch.object(
+        mp.urllib.request,
+        "urlopen",
+        side_effect=mp.urllib.error.URLError("down"),
+    ):
+        assert mp.fetch_blog_posts() == []
+
+
+def test_format_links_txt_urls_only():
+    text = mp.format_links_txt(SAMPLE_RELATED)
+    assert text == (
+        "https://blog.naver.com/life_note26/1\n"
+        "https://blog.naver.com/life_note26/2\n"
+    )
+
+
+def test_render_preview_html_wraps_fragment():
+    fragment = "<p>본문</p>"
+    doc = mp.render_preview_html(fragment, title='미리"보기')
+    assert doc.startswith("<!DOCTYPE html>")
+    assert "<p>본문</p>" in doc
+    assert "미리&quot;보기" in doc
+
+
+def test_strip_inline_tags_for_txt():
+    assert mp.strip_inline_tags("이건 <b>굵게</b>와 <hl>형광</hl>") == "이건 굵게와 형광"
+    cleaned = mp.clean_markdown("문장에 <b>강조</b>와 <div>금지</div>")
+    assert "<b>" not in cleaned
+    assert "강조" in cleaned
+    assert "금지" in cleaned

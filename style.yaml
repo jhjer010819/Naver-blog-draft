@@ -14,3 +14,7 @@ image_placeholder:
   # true면 섹션마다 [이미지] 같은 표시를 넣음 (기본: 넣지 않음)
   enabled: false
   text: "[이미지]"
+
+section_divider:
+  # HTML에서 섹션 사이 <hr> 구분선 (기본: 끔). 함께 볼 글 앞 구분선은 항상 유지.
+  enabled: false
