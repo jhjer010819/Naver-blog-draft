@@ -1107,7 +1107,6 @@ def test_strip_inline_tags_for_txt():
 
 SAMPLE_RESEARCH = {
     "summary": "신청 대상\n맞벌이·한부모 가정 우선\n신청 시기\n전년도 12월~2월 (불확실)",
-    "sources": [{"title": "교육청 안내", "url": "https://example.go.kr/a"}],
 }
 
 
@@ -1139,33 +1138,15 @@ def _fake_genai_modules(response, captured):
     )
 
 
-def test_research_topic_uses_google_search_and_extracts_sources():
+def test_research_topic_uses_google_search():
     from types import SimpleNamespace as NS
 
-    chunk = lambda t, u: NS(web=NS(title=t, uri=u))
-    response = NS(
-        text="  조사 결과 본문  ",
-        candidates=[
-            NS(
-                grounding_metadata=NS(
-                    grounding_chunks=[
-                        chunk("교육청", "https://a"),
-                        chunk("교육청", "https://a"),
-                        chunk("", "https://b"),
-                    ]
-                )
-            )
-        ],
-    )
+    response = NS(text="  조사 결과 본문  ", candidates=[])
     captured: dict = {}
     with _fake_genai_modules(response, captured):
         result = mp.research_topic("돌봄 신청 서류", "재직증명서 냄", model="m", api_key="k")
 
-    assert result["summary"] == "조사 결과 본문"
-    assert result["sources"] == [
-        {"title": "교육청", "url": "https://a"},
-        {"title": "https://b", "url": "https://b"},
-    ]
+    assert result == {"summary": "조사 결과 본문"}
     assert captured["config"].tools[0].google_search.kind == "google_search"
     assert "돌봄 신청 서류" in captured["contents"]
     assert "재직증명서 냄" in captured["contents"]
@@ -1197,7 +1178,6 @@ def test_build_prompt_includes_research_block():
     assert "[자료조사 결과" in prompt
     assert "맞벌이·한부모 가정 우선" in prompt
     assert "메모만 옮겨 적지 않는다" in prompt
-    assert "https://example.go.kr/a" not in prompt
     assert prompt.index("참고 메모") < prompt.index("[자료조사 결과")
 
 
@@ -1230,8 +1210,8 @@ def test_main_runs_research_and_passes_to_generate(tmp_path, capsys, monkeypatch
     assert captured["research"]["summary"] == SAMPLE_RESEARCH["summary"]
     out = capsys.readouterr().out
     header = out.split(mp.TITLE_CANDIDATES_SEPARATOR)[0]
-    assert "자료조사: 웹 검색 반영 (출처 1개)" in header
-    assert "https://example.go.kr/a" in header
+    assert "자료조사: 웹 검색 반영" in header
+    assert "http" not in header
     body = out.split(mp.TITLE_CANDIDATES_SEPARATOR)[1]
     assert "자료조사" not in body
     latest = json.loads((tmp_path / "latest.json").read_text(encoding="utf-8"))
