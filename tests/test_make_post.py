@@ -11,6 +11,13 @@ import pytest
 import make_post as mp
 
 ROOT = Path(__file__).resolve().parents[1]
+_REAL_RESEARCH_WITH_FALLBACK = mp.research_with_fallback
+
+
+@pytest.fixture(autouse=True)
+def _no_network_research(monkeypatch):
+    """main() 테스트가 실제 Google 검색을 호출하지 않도록 기본은 자료조사 없음."""
+    monkeypatch.setattr(mp, "research_with_fallback", lambda *a, **k: None)
 
 
 SAMPLE_RELATED = [
@@ -1092,3 +1099,194 @@ def test_strip_inline_tags_for_txt():
     assert "<b>" not in cleaned
     assert "강조" in cleaned
     assert "금지" in cleaned
+
+
+# ---------------------------------------------------------------------------
+# 자료조사
+# ---------------------------------------------------------------------------
+
+SAMPLE_RESEARCH = {
+    "summary": "신청 대상\n맞벌이·한부모 가정 우선\n신청 시기\n전년도 12월~2월 (불확실)",
+    "sources": [{"title": "교육청 안내", "url": "https://example.go.kr/a"}],
+}
+
+
+def _fake_genai_modules(response, captured):
+    import sys
+    from types import ModuleType, SimpleNamespace
+
+    fake_genai = ModuleType("google.genai")
+    fake_types = ModuleType("google.genai.types")
+
+    class FakeModels:
+        def generate_content(self, **kwargs):
+            captured.update(kwargs)
+            return response
+
+    class FakeClient:
+        def __init__(self, api_key=None):
+            self.models = FakeModels()
+
+    fake_genai.Client = FakeClient
+    fake_types.GenerateContentConfig = lambda **kw: SimpleNamespace(**kw)
+    fake_types.Tool = lambda **kw: SimpleNamespace(**kw)
+    fake_types.GoogleSearch = lambda **kw: SimpleNamespace(kind="google_search")
+    google_mod = ModuleType("google")
+    google_mod.genai = fake_genai
+    return patch.dict(
+        sys.modules,
+        {"google": google_mod, "google.genai": fake_genai, "google.genai.types": fake_types},
+    )
+
+
+def test_research_topic_uses_google_search_and_extracts_sources():
+    from types import SimpleNamespace as NS
+
+    chunk = lambda t, u: NS(web=NS(title=t, uri=u))
+    response = NS(
+        text="  조사 결과 본문  ",
+        candidates=[
+            NS(
+                grounding_metadata=NS(
+                    grounding_chunks=[
+                        chunk("교육청", "https://a"),
+                        chunk("교육청", "https://a"),
+                        chunk("", "https://b"),
+                    ]
+                )
+            )
+        ],
+    )
+    captured: dict = {}
+    with _fake_genai_modules(response, captured):
+        result = mp.research_topic("돌봄 신청 서류", "재직증명서 냄", model="m", api_key="k")
+
+    assert result["summary"] == "조사 결과 본문"
+    assert result["sources"] == [
+        {"title": "교육청", "url": "https://a"},
+        {"title": "https://b", "url": "https://b"},
+    ]
+    assert captured["config"].tools[0].google_search.kind == "google_search"
+    assert "돌봄 신청 서류" in captured["contents"]
+    assert "재직증명서 냄" in captured["contents"]
+
+
+def test_research_topic_empty_response_raises():
+    from types import SimpleNamespace as NS
+
+    with _fake_genai_modules(NS(text="", candidates=[]), {}):
+        with pytest.raises(ValueError):
+            mp.research_topic("주제", None, model="m", api_key="k")
+
+
+def test_research_with_fallback_returns_none_on_failure(capsys):
+    with patch.object(mp, "research_topic", side_effect=RuntimeError("boom")):
+        assert _REAL_RESEARCH_WITH_FALLBACK("주제", None, models=["m"], api_key="k") is None
+    assert "자료조사에 실패" in capsys.readouterr().err
+
+
+def test_research_with_fallback_records_model():
+    with patch.object(mp, "research_topic", return_value=dict(SAMPLE_RESEARCH)):
+        result = _REAL_RESEARCH_WITH_FALLBACK("주제", None, models=["m1"], api_key="k")
+    assert result["model"] == "m1"
+    assert result["summary"] == SAMPLE_RESEARCH["summary"]
+
+
+def test_build_prompt_includes_research_block():
+    prompt = mp.build_prompt("주제: {topic}\n{notes_block}", "돌봄", "메모", research=SAMPLE_RESEARCH)
+    assert "[자료조사 결과" in prompt
+    assert "맞벌이·한부모 가정 우선" in prompt
+    assert "메모만 옮겨 적지 않는다" in prompt
+    assert "https://example.go.kr/a" not in prompt
+    assert prompt.index("참고 메모") < prompt.index("[자료조사 결과")
+
+
+def test_build_prompt_without_research_has_no_block():
+    prompt = mp.build_prompt("주제: {topic}\n{notes_block}", "돌봄", None)
+    assert "자료조사" not in prompt
+
+
+def test_main_runs_research_and_passes_to_generate(tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+    captured: dict = {}
+
+    def fake_research(topic, notes, *, models, api_key):
+        captured["research_args"] = (topic, notes)
+        return {**SAMPLE_RESEARCH, "model": "test-model-a"}
+
+    def fake_generate(topic, notes, *, models, prompt_template, api_key, **kwargs):
+        captured["research"] = kwargs.get("research")
+        return SAMPLE_DRAFT, "test-model-a"
+
+    monkeypatch.setattr(mp, "research_with_fallback", fake_research)
+    with (
+        patch.object(mp, "fetch_blog_posts", return_value=[]),
+        patch.object(mp, "generate_draft_with_retry", side_effect=fake_generate),
+    ):
+        code = mp.main(["돌봄", "--notes-text", "메모", "--out-dir", str(tmp_path)])
+
+    assert code == 0
+    assert captured["research_args"] == ("돌봄", "메모")
+    assert captured["research"]["summary"] == SAMPLE_RESEARCH["summary"]
+    out = capsys.readouterr().out
+    header = out.split(mp.TITLE_CANDIDATES_SEPARATOR)[0]
+    assert "자료조사: 웹 검색 반영 (출처 1개)" in header
+    assert "https://example.go.kr/a" in header
+    body = out.split(mp.TITLE_CANDIDATES_SEPARATOR)[1]
+    assert "자료조사" not in body
+    latest = json.loads((tmp_path / "latest.json").read_text(encoding="utf-8"))
+    assert latest["research"]["summary"] == SAMPLE_RESEARCH["summary"]
+
+
+def test_main_research_failure_noted_in_header(tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+    with (
+        patch.object(mp, "fetch_blog_posts", return_value=[]),
+        patch.object(mp, "generate_draft_with_retry", return_value=(SAMPLE_DRAFT, "m")),
+    ):
+        code = mp.main(["돌봄", "--out-dir", str(tmp_path)])
+    assert code == 0
+    assert "자료조사: 실패 - 메모만 사용" in capsys.readouterr().out
+
+
+def test_main_no_research_skips(tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+
+    def should_not_run(*a, **k):
+        raise AssertionError("research should be skipped")
+
+    monkeypatch.setattr(mp, "research_with_fallback", should_not_run)
+    with (
+        patch.object(mp, "fetch_blog_posts", return_value=[]),
+        patch.object(mp, "generate_draft_with_retry", return_value=(SAMPLE_DRAFT, "m")),
+    ):
+        code = mp.main(["돌봄", "--no-research", "--out-dir", str(tmp_path)])
+    assert code == 0
+    assert "자료조사" not in capsys.readouterr().out
+
+
+def test_revise_draft_reuses_saved_research():
+    latest = {
+        "topic": "돌봄",
+        "mode": "search",
+        "notes": None,
+        "draft": SAMPLE_DRAFT,
+        "research": SAMPLE_RESEARCH,
+        "version": 1,
+    }
+    captured: dict = {}
+
+    def fake_json(prompt, **kwargs):
+        captured["prompt"] = prompt
+        return {**SAMPLE_DRAFT, "changes_summary": "수정"}
+
+    with patch.object(mp, "_generate_json", side_effect=fake_json):
+        mp.revise_draft(
+            "도입 짧게",
+            latest,
+            model="m",
+            prompt_template="주제: {topic}\n{notes_block}",
+            api_key="k",
+            blog_posts=[],
+        )
+    assert "맞벌이·한부모 가정 우선" in captured["prompt"]

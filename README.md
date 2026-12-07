@@ -74,7 +74,21 @@ python make_post.py "주말 브런치" --mode search --notes-text "메모"
 python make_post.py "주말 브런치" --mode home --out-dir ./drafts
 python make_post.py --revise "도입을 짧게"
 python make_post.py --revise "더 입말스럽게" --titles-only
+python make_post.py "주말 브런치" --no-research                  # 자료조사 건너뛰기
 ```
+
+### 자료조사 단계
+
+새 글을 만들 때는 두 번 호출합니다.
+
+1. **자료조사**: Gemini + Google 검색 그라운딩으로 주제를 조사합니다 (대상·절차·일정·서류·주의점, 메모 내용 확인).
+2. **초안 작성**: 메모(경험·현장 정보) + 자료조사 결과로 초안을 씁니다. 메모만 옮겨 적지 않고 빠진 정보를 채웁니다.
+
+- 자료조사가 실패해도(한도 등) 경고만 남기고 메모만으로 초안을 만듭니다. txt 헤더에 `자료조사: 실패 - 메모만 사용`이 찍힙니다.
+- 성공하면 txt 헤더(구분선 위)에 참고한 출처 URL이 나옵니다. 본문에는 들어가지 않습니다.
+- 조사 결과는 `latest.json`의 `research`에 저장되어 `--revise` 때 다시 씁니다.
+- Actions에서는 `research` 입력(기본 켜짐)으로 끌 수 있습니다.
+
 
 | 모드 | 용도 | 프롬프트 |
 |------|------|----------|

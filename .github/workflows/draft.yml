@@ -33,6 +33,11 @@ on:
         description: "수정 요청 (revise / titles일 때)"
         required: false
         type: string
+      research:
+        description: "웹 검색 자료조사 (new일 때)"
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: write
@@ -109,6 +114,9 @@ jobs:
               ARGS+=("$TOPIC" --mode "$MODE" --out-dir drafts)
               if [ -n "$NOTES" ]; then
                 ARGS+=(--notes-text "$NOTES")
+              fi
+              if [ "${{ inputs.research }}" = "false" ]; then
+                ARGS+=(--no-research)
               fi
               ;;
             revise)
