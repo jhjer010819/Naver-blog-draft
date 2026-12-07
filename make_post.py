@@ -163,7 +163,6 @@ TITLE_CANDIDATES_SEPARATOR = "----------"
 LATEST_JSON_NAME = "latest.json"
 CHANGES_PREFIX = "바뀐 곳:"
 RESEARCH_PREFIX = "자료조사:"
-MAX_RESEARCH_SOURCES = 8
 
 
 # ---------------------------------------------------------------------------
@@ -290,22 +289,6 @@ def build_research_prompt(topic: str, notes: str | None) -> str:
     return prompt
 
 
-def _extract_grounding_sources(response: Any) -> list[dict[str, str]]:
-    """응답의 grounding_metadata에서 검색 출처(title/url)를 뽑습니다."""
-    sources: list[dict[str, str]] = []
-    seen: set[str] = set()
-    for cand in getattr(response, "candidates", None) or []:
-        meta = getattr(cand, "grounding_metadata", None)
-        for chunk in getattr(meta, "grounding_chunks", None) or []:
-            web = getattr(chunk, "web", None)
-            url = str(getattr(web, "uri", "") or "").strip()
-            title = str(getattr(web, "title", "") or "").strip()
-            if url and url not in seen:
-                seen.add(url)
-                sources.append({"title": title or url, "url": url})
-    return sources[:MAX_RESEARCH_SOURCES]
-
-
 def research_topic(
     topic: str,
     notes: str | None,
@@ -313,7 +296,7 @@ def research_topic(
     model: str,
     api_key: str,
 ) -> dict[str, Any]:
-    """Google 검색 그라운딩으로 주제를 조사해 {"summary", "sources"}를 반환합니다."""
+    """Google 검색 그라운딩으로 주제를 조사해 {"summary"}를 반환합니다."""
     from google import genai
     from google.genai import types
 
@@ -328,7 +311,7 @@ def research_topic(
     summary = (getattr(response, "text", None) or "").strip()
     if not summary:
         raise ValueError("자료조사 응답이 비어 있습니다.")
-    return {"summary": summary, "sources": _extract_grounding_sources(response)}
+    return {"summary": summary}
 
 
 def research_block(research: dict[str, Any] | None, *, has_notes: bool) -> str:
@@ -1199,11 +1182,8 @@ def render_post(
     if model_name:
         header_parts.append(f"{MODEL_PREFIX} {model_name}")
     if research is not None:
-        sources = research.get("sources") or []
         if research.get("summary"):
-            header_parts.append(f"{RESEARCH_PREFIX} 웹 검색 반영 (출처 {len(sources)}개)")
-            for src in sources:
-                header_parts.append(f"  - {src.get('title', '')} {src.get('url', '')}".rstrip())
+            header_parts.append(f"{RESEARCH_PREFIX} 웹 검색 반영")
         else:
             header_parts.append(f"{RESEARCH_PREFIX} 실패 - 메모만 사용")
     if header_parts:
