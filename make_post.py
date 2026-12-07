@@ -12,9 +12,13 @@ import json
 import os
 import re
 import sys
+import urllib.error
+import urllib.request
+import xml.etree.ElementTree as ET
 from datetime import date
 from pathlib import Path
 from typing import Any
+from xml.sax.saxutils import escape as xml_escape
 
 import yaml
 
@@ -25,10 +29,33 @@ import yaml
 ROOT = Path(__file__).resolve().parent
 MODES = ("search", "home")
 DEFAULT_MODE = "search"
+BLOG_RSS_URL = "https://rss.blog.naver.com/life_note26.xml"
+RELATED_SECTION_TITLE = "👇 함께보면 좋은글"
+LINKS_TXT_NAME = "links.txt"
+HIGHLIGHT_STYLE = "background-color:#fff59d;"
+HEADING_HTML = (
+    '<p><span style="font-size:24px;"><b>{text}</b></span></p>'
+)
+
+EMPHASIS_DESCRIPTION = (
+    "본문 강조는 <b>...</b>(굵게)와 <hl>...</hl>(형광펜)만 사용. "
+    "다른 HTML·마크다운 금지."
+)
+STRING_WITH_EMPHASIS: dict[str, Any] = {
+    "type": "STRING",
+    "description": EMPHASIS_DESCRIPTION,
+}
 
 POST_SCHEMA: dict[str, Any] = {
     "type": "OBJECT",
-    "required": ["title", "title_candidates", "intro", "sections", "outro"],
+    "required": [
+        "title",
+        "title_candidates",
+        "intro",
+        "sections",
+        "outro",
+        "related_posts",
+    ],
     "properties": {
         "title": {"type": "STRING"},
         "title_candidates": {
@@ -38,26 +65,43 @@ POST_SCHEMA: dict[str, Any] = {
             "minItems": 3,
             "maxItems": 3,
         },
-        "intro": {"type": "STRING"},
+        "intro": STRING_WITH_EMPHASIS,
         "sections": {
             "type": "ARRAY",
             "items": {
                 "type": "OBJECT",
                 "required": ["heading", "paragraphs", "bullets"],
                 "properties": {
-                    "heading": {"type": "STRING"},
+                    "heading": STRING_WITH_EMPHASIS,
                     "paragraphs": {
                         "type": "ARRAY",
-                        "items": {"type": "STRING"},
+                        "items": STRING_WITH_EMPHASIS,
                     },
                     "bullets": {
                         "type": "ARRAY",
-                        "items": {"type": "STRING"},
+                        "items": STRING_WITH_EMPHASIS,
                     },
                 },
             },
         },
-        "outro": {"type": "STRING"},
+        "outro": STRING_WITH_EMPHASIS,
+        "related_posts": {
+            "type": "ARRAY",
+            "description": (
+                "함께 보면 좋은 글 2~3개. 제공된 블로그 글 목록의 title/url만 사용. "
+                "목록이 없으면 빈 배열."
+            ),
+            "items": {
+                "type": "OBJECT",
+                "required": ["title", "url"],
+                "properties": {
+                    "title": {"type": "STRING"},
+                    "url": {"type": "STRING"},
+                },
+            },
+            "minItems": 0,
+            "maxItems": 3,
+        },
     },
 }
 
@@ -122,12 +166,124 @@ def prompt_path_for_mode(mode: str, root: Path | None = None) -> Path:
     return base / f"prompt_{mode}.txt"
 
 
-def build_prompt(template: str, topic: str, notes: str | None) -> str:
+def build_prompt(
+    template: str,
+    topic: str,
+    notes: str | None,
+    blog_posts: list[dict[str, str]] | None = None,
+) -> str:
     if notes and notes.strip():
         notes_block = f"참고 메모:\n{notes.strip()}\n"
     else:
         notes_block = ""
-    return template.format(topic=topic, notes_block=notes_block)
+    # 템플릿에 {topic}/{notes_block}이 있으면 치환, 없으면 앞에 붙인다.
+    if "{topic}" in template or "{notes_block}" in template:
+        prompt = template.format(topic=topic, notes_block=notes_block)
+    else:
+        header = f"주제: {topic}\n"
+        if notes_block:
+            header += notes_block
+        prompt = header + "\n" + template
+    if EMPHASIS_DESCRIPTION not in prompt:
+        prompt += "\n" + EMPHASIS_DESCRIPTION + "\n"
+    if blog_posts:
+        lines = ["[함께 보면 좋은 글 후보 목록]"]
+        for i, post in enumerate(blog_posts, 1):
+            lines.append(f"{i}. {post['title']} | {post['url']}")
+        lines.append(
+            "응답 JSON의 related_posts에는 위 목록에서 고른 2~3개만 "
+            "title과 url로 넣는다. 목록에 없는 url은 쓰지 않는다."
+        )
+        prompt += "\n" + "\n".join(lines) + "\n"
+    else:
+        prompt += (
+            "\n함께 볼 글 목록을 가져오지 못했다. "
+            "related_posts는 빈 배열로 둔다.\n"
+        )
+    return prompt
+
+
+def fetch_blog_posts(
+    url: str = BLOG_RSS_URL,
+    *,
+    limit: int = 15,
+    timeout: float = 10.0,
+) -> list[dict[str, str]]:
+    """네이버 블로그 RSS에서 최근 글 제목·주소를 가져옵니다. 실패 시 빈 목록."""
+    try:
+        req = urllib.request.Request(
+            url,
+            headers={"User-Agent": "NaverBlogDraft/1.0"},
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read()
+    except (urllib.error.URLError, TimeoutError, OSError):
+        return []
+
+    try:
+        root = ET.fromstring(raw)
+    except ET.ParseError:
+        return []
+
+    posts: list[dict[str, str]] = []
+    for item in root.iter():
+        tag = item.tag.lower()
+        if tag.endswith("item") or tag == "item":
+            title_el = None
+            link_el = None
+            for child in item:
+                child_tag = child.tag.lower()
+                if child_tag.endswith("title") and title_el is None:
+                    title_el = child
+                elif child_tag.endswith("link") and link_el is None:
+                    link_el = child
+            title = (title_el.text or "").strip() if title_el is not None else ""
+            link = (link_el.text or "").strip() if link_el is not None else ""
+            if title and link:
+                posts.append({"title": title, "url": link})
+            if len(posts) >= limit:
+                break
+    return posts
+
+
+def normalize_related_posts(
+    raw: Any,
+    allowed: list[dict[str, str]] | None,
+) -> list[dict[str, str]]:
+    """related_posts를 정규화. allowed가 있으면 목록 url만 통과, 빈 allowed면 전부 버림."""
+    if not isinstance(raw, list):
+        raw = []
+    parsed: list[dict[str, str]] = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        title = str(item.get("title") or "").strip()
+        url = str(item.get("url") or "").strip()
+        if title and url:
+            parsed.append({"title": title, "url": url})
+
+    if allowed is None:
+        return parsed[:3]
+
+    if not allowed:
+        return []
+
+    allowed_urls = {p["url"] for p in allowed}
+    filtered = [p for p in parsed if p["url"] in allowed_urls]
+    return filtered[:3]
+
+
+def format_links_txt(related_posts: list[dict[str, str]]) -> str:
+    if not related_posts:
+        return ""
+    blocks = [f"{p['title']}\n{p['url']}" for p in related_posts]
+    return "\n\n".join(blocks) + "\n"
+
+
+def write_links_txt(out_dir: Path, related_posts: list[dict[str, str]]) -> Path:
+    path = out_dir / LINKS_TXT_NAME
+    path.write_text(format_links_txt(related_posts), encoding="utf-8")
+    return path
 
 
 def extract_quoted_phrases(request: str) -> list[str]:
