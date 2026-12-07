@@ -1,0 +1,16 @@
+# 네이버 스마트에디터 붙여넣기용 렌더링 규칙
+# 소제목·Q&A(목록) 줄의 기호는 렌더러가 붙이지 않습니다.
+# Gemini가 준 텍스트(이모지·Q./A. 포함)를 그대로 출력합니다.
+heading:
+  # 소제목 앞·뒤 빈 줄 개수
+  blank_lines_before: 1
+  blank_lines_after: 1
+
+paragraph:
+  # 문단 사이 빈 줄 개수
+  blank_lines_between: 1
+
+image_placeholder:
+  # true면 섹션마다 [이미지] 같은 표시를 넣음 (기본: 넣지 않음)
+  enabled: false
+  text: "[이미지]"
