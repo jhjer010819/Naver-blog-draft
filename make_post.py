@@ -345,7 +345,11 @@ def write_links_txt(out_dir: Path, related_posts: list[dict[str, str]]) -> Path:
 
 
 def render_preview_html(fragment: str, *, title: str = "미리보기") -> str:
-    """브라우저에서 볼 수 있게 HTML 조각을 감싼 preview 문서."""
+    """브라우저에서 볼 수 있게 HTML 조각을 감싼 preview 문서.
+
+    맨 위에 '본문 서식 복사' 버튼을 두고, ClipboardItem(text/html+text/plain)으로
+    본문(#post-body)만 복사합니다. 실패 시 본문 선택 + execCommand('copy')로 대체합니다.
+    """
     safe_title = html_escape_text(title.strip() or "미리보기")
     body = fragment.strip()
     return (
@@ -356,12 +360,75 @@ def render_preview_html(fragment: str, *, title: str = "미리보기") -> str:
         '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
         f"<title>{safe_title}</title>\n"
         "<style>\n"
-        "body{font-family:sans-serif;max-width:720px;margin:2rem auto;"
-        "padding:0 1rem;line-height:1.7;color:#222;}\n"
+        "body{font-family:sans-serif;max-width:720px;margin:1rem auto;"
+        "padding:0 1rem 2rem;line-height:1.7;color:#222;}\n"
+        "#copy-bar{position:sticky;top:0;z-index:10;background:#fff;"
+        "padding:0.75rem 0 1rem;margin:0 0 1rem;"
+        "border-bottom:1px solid #e5e5e5;}\n"
+        "#copy-body-btn{display:block;width:100%;box-sizing:border-box;"
+        "min-height:3.25rem;padding:0.9rem 1rem;font-size:1.125rem;"
+        "font-weight:700;line-height:1.3;border:none;border-radius:0.75rem;"
+        "background:#03c75a;color:#fff;cursor:pointer;"
+        "-webkit-tap-highlight-color:transparent;}\n"
+        "#copy-body-btn:active{opacity:0.85;}\n"
+        "#copy-status{margin:0.5rem 0 0;font-size:0.95rem;color:#555;"
+        "min-height:1.25rem;}\n"
         "</style>\n"
         "</head>\n"
         "<body>\n"
-        f"{body}\n"
+        '<div id="copy-bar">\n'
+        '<button type="button" id="copy-body-btn">본문 서식 복사</button>\n'
+        '<p id="copy-status" aria-live="polite"></p>\n'
+        "</div>\n"
+        f'<div id="post-body">\n{body}\n</div>\n'
+        "<script>\n"
+        "(function () {\n"
+        "  var btn = document.getElementById('copy-body-btn');\n"
+        "  var status = document.getElementById('copy-status');\n"
+        "  var bodyEl = document.getElementById('post-body');\n"
+        "  function setStatus(msg) { status.textContent = msg || ''; }\n"
+        "  function plainFrom(el) {\n"
+        "    return (el.innerText || el.textContent || '').replace(/\\u00a0/g, ' ');\n"
+        "  }\n"
+        "  function copyWithSelection(el) {\n"
+        "    var sel = window.getSelection();\n"
+        "    var range = document.createRange();\n"
+        "    range.selectNodeContents(el);\n"
+        "    sel.removeAllRanges();\n"
+        "    sel.addRange(range);\n"
+        "    var ok = false;\n"
+        "    try { ok = document.execCommand('copy'); } catch (e) { ok = false; }\n"
+        "    sel.removeAllRanges();\n"
+        "    return ok;\n"
+        "  }\n"
+        "  async function copyBody() {\n"
+        "    var html = bodyEl.innerHTML;\n"
+        "    var text = plainFrom(bodyEl);\n"
+        "    try {\n"
+        "      if (navigator.clipboard && window.ClipboardItem) {\n"
+        "        var item = new ClipboardItem({\n"
+        "          'text/html': new Blob([html], { type: 'text/html' }),\n"
+        "          'text/plain': new Blob([text], { type: 'text/plain' })\n"
+        "        });\n"
+        "        await navigator.clipboard.write([item]);\n"
+        "        setStatus('본문 서식을 복사했습니다.');\n"
+        "        return;\n"
+        "      }\n"
+        "      throw new Error('ClipboardItem unavailable');\n"
+        "    } catch (err) {\n"
+        "      if (copyWithSelection(bodyEl)) {\n"
+        "        setStatus('본문 서식을 복사했습니다.');\n"
+        "      } else {\n"
+        "        setStatus('복사에 실패했습니다. 본문을 길게 눌러 복사해 주세요.');\n"
+        "      }\n"
+        "    }\n"
+        "  }\n"
+        "  btn.addEventListener('click', function () {\n"
+        "    setStatus('복사 중…');\n"
+        "    copyBody();\n"
+        "  });\n"
+        "})();\n"
+        "</script>\n"
         "</body>\n"
         "</html>\n"
     )

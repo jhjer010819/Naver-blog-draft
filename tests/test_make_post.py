@@ -608,6 +608,8 @@ def test_main_writes_file_and_prints(tmp_path, capsys, monkeypatch):
     preview = (tmp_path / "preview.html").read_text(encoding="utf-8")
     assert "<!DOCTYPE html>" in preview
     assert "👇 함께보면 좋은글" in preview
+    assert "본문 서식 복사" in preview
+    assert 'id="post-body"' in preview
     links = (tmp_path / "links.txt").read_text(encoding="utf-8")
     assert links == (
         "https://blog.naver.com/life_note26/1\n"
@@ -1075,6 +1077,13 @@ def test_render_preview_html_wraps_fragment():
     assert doc.startswith("<!DOCTYPE html>")
     assert "<p>본문</p>" in doc
     assert "미리&quot;보기" in doc
+    assert 'id="copy-body-btn"' in doc
+    assert "본문 서식 복사" in doc
+    assert 'id="post-body"' in doc
+    assert "ClipboardItem" in doc
+    assert "execCommand('copy')" in doc
+    assert doc.index("copy-body-btn") < doc.index('id="post-body"')
+    assert "min-height:3.25rem" in doc
 
 
 def test_strip_inline_tags_for_txt():
