@@ -154,6 +154,9 @@ def load_yaml(path: Path) -> dict[str, Any]:
     return data
 
 
+STYLE_VOICE_NAME = "style_voice.txt"
+
+
 def load_prompt_template(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
@@ -164,6 +167,36 @@ def prompt_path_for_mode(mode: str, root: Path | None = None) -> Path:
         raise ValueError(f"지원하지 않는 모드입니다: {mode} (허용: {', '.join(MODES)})")
     base = root if root is not None else ROOT
     return base / f"prompt_{mode}.txt"
+
+
+def style_voice_path(root: Path | None = None) -> Path:
+    base = root if root is not None else ROOT
+    return base / STYLE_VOICE_NAME
+
+
+def load_system_instructions(
+    mode: str,
+    *,
+    root: Path | None = None,
+    mode_prompt_path: Path | None = None,
+) -> str:
+    """style_voice.txt + 모드 프롬프트를 이 순서로 합친 시스템 지침.
+
+    style_voice.txt가 없으면 FileNotFoundError.
+    """
+    voice_path = style_voice_path(root)
+    if not voice_path.is_file():
+        raise FileNotFoundError(
+            f"공통 말투 파일이 없습니다: {voice_path}"
+        )
+    mode_path = (
+        mode_prompt_path
+        if mode_prompt_path is not None
+        else prompt_path_for_mode(mode, root=root)
+    )
+    voice = load_prompt_template(voice_path).rstrip()
+    mode_prompt = load_prompt_template(mode_path).rstrip()
+    return f"{voice}\n\n{mode_prompt}\n"
 
 
 def build_prompt(
@@ -924,11 +957,14 @@ def main(argv: list[str] | None = None) -> int:
             prev_version = 1
         version = prev_version + 1
 
-        prompt_path = (
-            args.prompt if args.prompt is not None else prompt_path_for_mode(mode)
-        )
         try:
-            prompt_template = load_prompt_template(prompt_path)
+            prompt_template = load_system_instructions(
+                mode,
+                mode_prompt_path=args.prompt,
+            )
+        except FileNotFoundError as exc:
+            print(f"오류: {exc}", file=sys.stderr)
+            return 1
         except Exception as exc:  # noqa: BLE001
             print(f"오류: 설정 파일을 읽을 수 없습니다: {exc}", file=sys.stderr)
             return 1
@@ -961,11 +997,14 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"오류: 메모 파일을 읽을 수 없습니다: {exc}", file=sys.stderr)
                 return 1
 
-        prompt_path = (
-            args.prompt if args.prompt is not None else prompt_path_for_mode(mode)
-        )
         try:
-            prompt_template = load_prompt_template(prompt_path)
+            prompt_template = load_system_instructions(
+                mode,
+                mode_prompt_path=args.prompt,
+            )
+        except FileNotFoundError as exc:
+            print(f"오류: {exc}", file=sys.stderr)
+            return 1
         except Exception as exc:  # noqa: BLE001
             print(f"오류: 설정 파일을 읽을 수 없습니다: {exc}", file=sys.stderr)
             return 1

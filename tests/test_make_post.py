@@ -233,6 +233,34 @@ def test_prompt_path_for_mode():
         mp.prompt_path_for_mode("other")
 
 
+def test_load_system_instructions_order_voice_then_mode():
+    """시스템 지침은 style_voice.txt 다음에 모드 프롬프트 순서."""
+    voice = mp.load_prompt_template(mp.style_voice_path()).rstrip()
+    home = mp.load_prompt_template(mp.prompt_path_for_mode("home")).rstrip()
+    search = mp.load_prompt_template(mp.prompt_path_for_mode("search")).rstrip()
+
+    combined_home = mp.load_system_instructions("home")
+    combined_search = mp.load_system_instructions("search")
+
+    assert combined_home.startswith(voice)
+    assert home in combined_home
+    assert combined_home.index(voice) < combined_home.index(home)
+
+    assert combined_search.startswith(voice)
+    assert search in combined_search
+    assert combined_search.index(voice) < combined_search.index(search)
+
+    assert "공통 말투" in combined_home
+    assert "홈판 모드" in combined_home
+    assert "통합검색 모드" in combined_search
+
+
+def test_load_system_instructions_missing_style_voice(tmp_path):
+    (tmp_path / "prompt_home.txt").write_text("home only", encoding="utf-8")
+    with pytest.raises(FileNotFoundError, match="style_voice"):
+        mp.load_system_instructions("home", root=tmp_path)
+
+
 @pytest.mark.parametrize(
     "raw,expected_snippet",
     [
@@ -472,7 +500,12 @@ def test_main_home_mode_filename_and_prompt(tmp_path, capsys, monkeypatch):
         )
 
     assert code == 0
-    assert "홈·이웃" in captured["prompt_template"] or "이모지" in captured["prompt_template"]
+    # style_voice + home 모드 프롬프트가 합쳐져 전달됨
+    assert "공통 말투" in captured["prompt_template"]
+    assert "홈판 모드" in captured["prompt_template"] or "이모지" in captured["prompt_template"]
+    assert captured["prompt_template"].index("공통 말투") < captured["prompt_template"].index(
+        "홈판 모드" if "홈판 모드" in captured["prompt_template"] else "이모지"
+    )
     out = capsys.readouterr().out
     assert "🍳 재료는 이렇게" in out
     files = list(tmp_path.glob("*-home-주말에-집에서-브런치-해-봤어요.txt"))
