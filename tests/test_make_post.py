@@ -395,14 +395,6 @@ def test_slugify_and_output_path(tmp_path):
     )
     assert search_path.name == "20260315-search-재료-고르는-법.txt"
 
-    v2 = mp.output_path(
-        tmp_path,
-        "재료 고르는 법",
-        mode="search",
-        when=date(2026, 3, 15),
-        version=2,
-    )
-    assert v2.name == "20260315-search-재료-고르는-법-v2.txt"
 
 
 def test_build_prompt_with_and_without_notes():
@@ -836,9 +828,9 @@ def test_main_revise_uses_latest_and_writes_version(tmp_path, capsys, monkeypatc
     assert captured["mode_in_prompt"] is True
     out = capsys.readouterr().out
     assert out.startswith(
-        "게시판: 생활정보와 뉴스\n모델: test-model-a\n\n바뀐 곳: 도입 문장 짧게\n"
+        "게시판: 생활정보와 뉴스\n모델: test-model-a\n버전: 2\n\n바뀐 곳: 도입 문장 짧게\n"
     )
-    files = list(tmp_path.glob("*-search-주말-브런치-집에서-만들기-v2.txt"))
+    files = list(tmp_path.glob("*-search-주말-브런치-집에서-만들기.txt"))
     assert len(files) == 1
     latest = json.loads((tmp_path / "latest.json").read_text(encoding="utf-8"))
     assert latest["version"] == 2
@@ -892,11 +884,11 @@ def test_main_revise_titles_only_keeps_body(tmp_path, monkeypatch):
     assert latest["draft"]["intro"] == HOME_DRAFT["intro"]
     assert latest["draft"]["sections"] == HOME_DRAFT["sections"]
     assert latest["model"] == "test-model-a"
-    files = list(tmp_path.glob("*-home-집-브런치-해-봤어요-v2.txt"))
+    files = list(tmp_path.glob("*-home-집-브런치-해-봤어요.txt"))
     assert len(files) == 1
     text = files[0].read_text(encoding="utf-8")
     assert text.startswith(
-        "게시판: 워킹맘의 초등육아\n모델: test-model-a\n\n바뀐 곳: 제목 후보만 다시 생성\n"
+        "게시판: 워킹맘의 초등육아\n모델: test-model-a\n버전: 2\n\n바뀐 곳: 제목 후보만 다시 생성\n"
     )
     assert "집 브런치 해 봤어요" in text
     assert "식탁을 카페처럼" in text
@@ -1345,3 +1337,100 @@ def test_fetch_blog_posts_falls_back_to_rss_and_cleans_url():
     with patch.object(mp.urllib.request, "urlopen", side_effect=fake_urlopen):
         posts = mp.fetch_blog_posts()
     assert posts == [{"title": "글1", "url": "https://blog.naver.com/life_note26/11"}]
+
+
+# ---------------------------------------------------------------------------
+# 초안 파일 관리 (덮어쓰기 / 같은 주제 대체 / 발행 후 삭제)
+# ---------------------------------------------------------------------------
+
+def _seed_draft(tmp_path, name, topic="브런치"):
+    txt = tmp_path / f"{name}.txt"
+    txt.write_text("old", encoding="utf-8")
+    txt.with_suffix(".html").write_text("<p>old</p>", encoding="utf-8")
+    (tmp_path / "preview.html").write_text("p", encoding="utf-8")
+    (tmp_path / "links.txt").write_text("", encoding="utf-8")
+    mp.save_latest(
+        tmp_path,
+        topic=topic,
+        mode="search",
+        notes=None,
+        draft=SAMPLE_DRAFT,
+        version=1,
+        text_path=Path("drafts") / txt.name,
+    )
+    return txt
+
+
+def test_main_revise_overwrites_same_file(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+    txt = _seed_draft(tmp_path, "20261201-search-원래-제목")
+    revised = dict(SAMPLE_DRAFT, title="완전히 새 제목")
+    with (
+        patch.object(mp, "fetch_blog_posts", return_value=[]),
+        patch.object(mp, "revise_draft_with_retry", return_value=(revised, "제목", "m")),
+    ):
+        assert mp.main(["--revise", "제목 바꿔", "--out-dir", str(tmp_path)]) == 0
+    drafts = sorted(p.name for p in tmp_path.glob("*.txt") if p.name != "links.txt")
+    assert drafts == [txt.name]
+    assert "버전: 2" in txt.read_text(encoding="utf-8")
+    assert "완전히 새 제목" in txt.read_text(encoding="utf-8")
+
+
+def test_main_new_same_topic_replaces_previous(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+    old = _seed_draft(tmp_path, "20261201-search-예전-초안", topic="주말 브런치")
+    with (
+        patch.object(mp, "fetch_blog_posts", return_value=[]),
+        patch.object(mp, "generate_draft_with_retry", return_value=(SAMPLE_DRAFT, "m")),
+    ):
+        assert mp.main(["주말 브런치", "--out-dir", str(tmp_path)]) == 0
+    assert not old.exists()
+    assert not old.with_suffix(".html").exists()
+    assert len(list(tmp_path.glob("*-search-주말-브런치-집에서-만들기.txt"))) == 1
+
+
+def test_main_new_other_topic_keeps_previous(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+    old = _seed_draft(tmp_path, "20261201-search-다른-글", topic="다른 주제")
+    with (
+        patch.object(mp, "fetch_blog_posts", return_value=[]),
+        patch.object(mp, "generate_draft_with_retry", return_value=(SAMPLE_DRAFT, "m")),
+    ):
+        assert mp.main(["주말 브런치", "--out-dir", str(tmp_path)]) == 0
+    assert old.exists()
+
+
+def test_main_done_removes_latest_and_shared_files(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    txt = _seed_draft(tmp_path, "20261201-search-발행한-글")
+    assert mp.main(["--done", "--out-dir", str(tmp_path)]) == 0
+    assert not txt.exists()
+    assert not txt.with_suffix(".html").exists()
+    for name in ("latest.json", "preview.html", "links.txt"):
+        assert not (tmp_path / name).exists()
+    assert "삭제:" in capsys.readouterr().out
+
+
+def test_main_done_keyword_removes_only_that_draft(tmp_path, monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    current = _seed_draft(tmp_path, "20261202-search-작업중-글")
+    other = tmp_path / "20261201-home-겨울방학-이야기.txt"
+    other.write_text("x", encoding="utf-8")
+    assert mp.main(["--done", "겨울방학 이야기", "--out-dir", str(tmp_path)]) == 0
+    assert not other.exists()
+    assert current.exists()
+    assert (tmp_path / "latest.json").exists()
+
+
+def test_main_done_keyword_ambiguous_or_missing(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    (tmp_path / "20261201-search-돌봄-a.txt").write_text("x", encoding="utf-8")
+    (tmp_path / "20261201-search-돌봄-b.txt").write_text("x", encoding="utf-8")
+    assert mp.main(["--done", "돌봄", "--out-dir", str(tmp_path)]) == 1
+    assert "여러 개" in capsys.readouterr().err
+    assert mp.main(["--done", "없는글", "--out-dir", str(tmp_path)]) == 1
+
+
+def test_parse_args_done_conflicts():
+    with pytest.raises(SystemExit):
+        mp.parse_args(["주제", "--done"])
