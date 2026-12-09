@@ -77,6 +77,8 @@ python make_post.py "주말 브런치" --mode home --out-dir ./drafts
 python make_post.py --revise "도입을 짧게"
 python make_post.py --revise "더 입말스럽게" --titles-only
 python make_post.py "주말 브런치" --no-research                  # 자료조사 건너뛰기
+python make_post.py --done                                      # 발행한 최근 글 삭제
+python make_post.py --done "겨울방학"                           # 파일명 일부로 지정해 삭제
 ```
 
 ### 자료조사 단계
@@ -103,7 +105,7 @@ python make_post.py "주말 브런치" --no-research                  # 자료�
 
 | 파일 | 내용 |
 |------|------|
-| `YYYYMMDD-{mode}-제목.txt` | 게시판·제목 후보·본문 텍스트 |
+| `YYYYMMDD-{mode}-제목.txt` | 게시판·제목 후보·본문 텍스트 (수정 시 같은 파일 덮어씀, 헤더에 `버전: N`) |
 | `YYYYMMDD-{mode}-제목.html` | 에디터 붙여넣기용 HTML 조각 |
 | `preview.html` | 브라우저 미리보기(최신) |
 | `links.txt` | 함께 볼 글 URL (한 줄씩) |

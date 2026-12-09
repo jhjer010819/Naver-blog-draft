@@ -165,6 +165,7 @@ TITLES_ONLY_SCHEMA: dict[str, Any] = {
 TITLE_CANDIDATES_SEPARATOR = "----------"
 LATEST_JSON_NAME = "latest.json"
 CHANGES_PREFIX = "바뀐 곳:"
+VERSION_PREFIX = "버전:"
 RESEARCH_PREFIX = "자료조사:"
 
 
@@ -1153,6 +1154,7 @@ def render_post(
     changes_summary: str | None = None,
     model_used: str | None = None,
     research: dict[str, Any] | None = None,
+    version: int = 1,
 ) -> str:
     """JSON 초안 + style.yaml → 붙여넣기용 일반 텍스트.
 
@@ -1250,6 +1252,8 @@ def render_post(
     model_name = (model_used or "").strip()
     if model_name:
         header_parts.append(f"{MODEL_PREFIX} {model_name}")
+    if version > 1:
+        header_parts.append(f"{VERSION_PREFIX} {version}")
     if research is not None:
         if research.get("summary"):
             header_parts.append(f"{RESEARCH_PREFIX} 웹 검색 반영")
@@ -1380,11 +1384,76 @@ def output_path(
     when: date | None = None,
     version: int = 1,
 ) -> Path:
+    """새 글 파일 경로. 수정본은 같은 파일을 덮어쓰므로 version은 파일명에 넣지 않는다."""
     day = (when or date.today()).strftime("%Y%m%d")
-    base = f"{day}-{mode}-{slugify_title(title)}"
-    if version > 1:
-        return out_dir / f"{base}-v{version}.txt"
-    return out_dir / f"{base}.txt"
+    return out_dir / f"{day}-{mode}-{slugify_title(title)}.txt"
+
+
+def latest_text_path(out_dir: Path, latest: dict[str, Any]) -> Path | None:
+    """latest.json이 가리키는 txt 경로 (out_dir 기준). 없으면 None."""
+    raw = latest.get("text_path")
+    if not raw:
+        return None
+    return out_dir / Path(str(raw)).name
+
+
+def remove_draft_files(text_path: Path) -> list[Path]:
+    """초안 txt와 같은 이름의 html을 지우고, 지운 파일 목록을 반환합니다."""
+    removed: list[Path] = []
+    for path in (text_path, text_path.with_suffix(".html")):
+        if path.is_file():
+            path.unlink()
+            removed.append(path)
+    return removed
+
+
+SHARED_DRAFT_FILES = (LATEST_JSON_NAME, PREVIEW_HTML_NAME, LINKS_TXT_NAME)
+
+
+def find_drafts(out_dir: Path, keyword: str) -> list[Path]:
+    """drafts/*.txt 중 파일명에 keyword(공백은 -로)가 들어간 것."""
+    key = re.sub(r"\s+", "-", keyword.strip())
+    return sorted(
+        p
+        for p in out_dir.glob("*.txt")
+        if p.name != LINKS_TXT_NAME and key in p.name
+    )
+
+
+def done_draft(out_dir: Path, keyword: str | None) -> list[Path]:
+    """발행한 초안을 drafts/에서 지웁니다.
+
+    keyword가 없으면 latest.json이 가리키는 최근 글, 있으면 파일명에 keyword가 든 글 1개.
+    지운 글이 최근 글이면 latest.json·preview.html·links.txt도 지운다.
+    """
+    latest: dict[str, Any] = {}
+    if latest_json_path(out_dir).is_file():
+        latest = load_latest(out_dir)
+    current = latest_text_path(out_dir, latest) if latest else None
+
+    if keyword and keyword.strip():
+        matches = find_drafts(out_dir, keyword)
+        if not matches:
+            raise FileNotFoundError(f"'{keyword}'이(가) 들어간 초안이 없습니다.")
+        if len(matches) > 1:
+            names = "\n".join(f"- {m.name}" for m in matches)
+            raise ValueError(f"'{keyword}'에 해당하는 초안이 여러 개입니다. 더 구체적으로:\n{names}")
+        target = matches[0]
+    else:
+        if current is None:
+            raise FileNotFoundError("최근 글(latest.json)이 없습니다. 지울 글 이름을 지정하세요.")
+        target = current
+
+    removed = remove_draft_files(target)
+    if not removed:
+        raise FileNotFoundError(f"초안 파일이 없습니다: {target.name}")
+    if current is not None and target.name == current.name:
+        for name in SHARED_DRAFT_FILES:
+            shared = out_dir / name
+            if shared.is_file():
+                shared.unlink()
+                removed.append(shared)
+    return removed
 
 
 def latest_json_path(out_dir: Path) -> Path:
@@ -1476,6 +1545,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="참고 메모 문자열 (--notes와 함께 쓸 수 없음)",
     )
     parser.add_argument(
+        "--done",
+        nargs="?",
+        const="",
+        default=None,
+        metavar="KEYWORD",
+        help="발행한 초안을 drafts/에서 삭제 (생략 시 최근 글, KEYWORD는 파일명 일부)",
+    )
+    parser.add_argument(
         "--no-research",
         action="store_true",
         help="웹 검색 자료조사 단계를 건너뜀 (새 글일 때)",
@@ -1516,6 +1593,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="프롬프트 템플릿 파일 (생략 시 prompt_{mode}.txt)",
     )
     args = parser.parse_args(argv)
+    if args.done is not None:
+        if args.revise is not None or args.topic:
+            parser.error("--done은 주제나 --revise와 함께 쓰지 않습니다.")
+        return args
     if args.revise is None and not args.topic:
         parser.error("주제를 주거나 --revise를 사용하세요.")
     if args.revise is not None and args.topic:
@@ -1527,6 +1608,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+
+    if args.done is not None:
+        try:
+            removed = done_draft(args.out_dir, args.done)
+        except (OSError, ValueError) as exc:
+            print(f"오류: {exc}", file=sys.stderr)
+            return 1
+        for path in removed:
+            print(f"삭제: {path}")
+        return 0
 
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
@@ -1541,6 +1632,8 @@ def main(argv: list[str] | None = None) -> int:
     model_used: str | None = None
     research: dict[str, Any] | None = None
     version = 1
+    target_path: Path | None = None  # 수정본이 덮어쓸 파일
+    replaced_path: Path | None = None  # 같은 주제 새 글이 대체할 파일
 
     try:
         config = load_yaml(args.config)
@@ -1565,6 +1658,7 @@ def main(argv: list[str] | None = None) -> int:
         notes = latest.get("notes") if isinstance(latest.get("notes"), str) else None
         if isinstance(latest.get("research"), dict):
             research = latest["research"]
+        target_path = latest_text_path(out_dir, latest)
         try:
             prev_version = int(latest.get("version") or 1)
         except (TypeError, ValueError):
@@ -1599,6 +1693,7 @@ def main(argv: list[str] | None = None) -> int:
                 style,
                 changes_summary=changes_summary,
                 model_used=model_used,
+                version=version,
             )
             html = render_post_html(draft, style)
         except Exception as exc:  # noqa: BLE001
@@ -1628,6 +1723,15 @@ def main(argv: list[str] | None = None) -> int:
         except Exception as exc:  # noqa: BLE001
             print(f"오류: 설정 파일을 읽을 수 없습니다: {exc}", file=sys.stderr)
             return 1
+
+        # 같은 주제로 다시 만든 새 글은 이전 초안을 대체한다 (이력은 git에 남음)
+        if latest_json_path(out_dir).is_file():
+            try:
+                prev = load_latest(out_dir)
+            except (OSError, ValueError):
+                prev = {}
+            if str(prev.get("topic") or "").strip() == topic.strip():
+                replaced_path = latest_text_path(out_dir, prev)
 
         blog_posts = fetch_blog_posts()
         research_attempted = not args.no_research
@@ -1659,9 +1763,12 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         out_dir.mkdir(parents=True, exist_ok=True)
-        path = output_path(
-            out_dir, draft["title"], mode=mode, version=version
-        )
+        if target_path is not None:
+            path = target_path
+        else:
+            path = output_path(out_dir, draft["title"], mode=mode)
+        if replaced_path is not None and replaced_path.name != path.name:
+            remove_draft_files(replaced_path)
         path.write_text(text, encoding="utf-8")
         html_path = path.with_suffix(".html")
         html_path.write_text(html, encoding="utf-8")
