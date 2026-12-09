@@ -34,6 +34,10 @@ on:
         description: "수정 요청 (revise / titles일 때) · done일 때는 지울 글 파일명 일부 (비우면 최근 글)"
         required: false
         type: string
+      target:
+        description: "고칠 글 파일명 일부 (revise / titles일 때, 비우면 최근 글)"
+        required: false
+        type: string
       research:
         description: "웹 검색 자료조사 (new일 때)"
         required: false
@@ -108,6 +112,7 @@ jobs:
           TOPIC="${{ inputs.topic }}"
           NOTES="${{ inputs.notes }}"
           REQUEST="${{ inputs.request }}"
+          TARGET="${{ inputs.target }}"
 
           ARGS=()
           case "$ACTION" in
@@ -122,9 +127,11 @@ jobs:
               ;;
             revise)
               ARGS+=(--revise "$REQUEST" --out-dir drafts)
+              if [ -n "$TARGET" ]; then ARGS+=(--target "$TARGET"); fi
               ;;
             titles)
               ARGS+=(--revise "$REQUEST" --titles-only --out-dir drafts)
+              if [ -n "$TARGET" ]; then ARGS+=(--target "$TARGET"); fi
               ;;
             done)
               ARGS+=(--done "$REQUEST" --out-dir drafts)

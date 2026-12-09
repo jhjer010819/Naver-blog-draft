@@ -76,6 +76,7 @@ python make_post.py "주말 브런치" --mode search --notes-text "메모"
 python make_post.py "주말 브런치" --mode home --out-dir ./drafts
 python make_post.py --revise "도입을 짧게"
 python make_post.py --revise "더 입말스럽게" --titles-only
+python make_post.py --revise "도입 짧게" --target "겨울방학"      # 최근 글 말고 다른 글 수정
 python make_post.py "주말 브런치" --no-research                  # 자료조사 건너뛰기
 python make_post.py --done                                      # 발행한 최근 글 삭제
 python make_post.py --done "겨울방학"                           # 파일명 일부로 지정해 삭제
