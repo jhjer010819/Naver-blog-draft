@@ -1434,3 +1434,57 @@ def test_main_done_keyword_ambiguous_or_missing(tmp_path, monkeypatch, capsys):
 def test_parse_args_done_conflicts():
     with pytest.raises(SystemExit):
         mp.parse_args(["주제", "--done"])
+
+
+def test_save_latest_writes_sidecar_state(tmp_path):
+    txt = _seed_draft(tmp_path, "20261201-search-글-하나")
+    sidecar = txt.with_suffix(".json")
+    assert sidecar.is_file()
+    assert json.loads(sidecar.read_text(encoding="utf-8"))["topic"] == "브런치"
+
+
+def test_main_revise_target_edits_older_draft(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+    older = _seed_draft(tmp_path, "20261201-home-겨울방학-이야기", topic="겨울방학")
+    newer = _seed_draft(tmp_path, "20261202-search-체험학습-예시", topic="체험학습")
+    captured: dict = {}
+
+    def fake_revise(request, latest, **kwargs):
+        captured["topic"] = latest["topic"]
+        return dict(SAMPLE_DRAFT, intro="고친 도입"), "도입", "m"
+
+    with (
+        patch.object(mp, "fetch_blog_posts", return_value=[]),
+        patch.object(mp, "revise_draft_with_retry", side_effect=fake_revise),
+    ):
+        code = mp.main(
+            ["--revise", "도입 고쳐", "--target", "겨울방학", "--out-dir", str(tmp_path)]
+        )
+    assert code == 0
+    assert captured["topic"] == "겨울방학"
+    assert "고친 도입" in older.read_text(encoding="utf-8")
+    assert newer.read_text(encoding="utf-8") == "old"
+    latest = json.loads((tmp_path / "latest.json").read_text(encoding="utf-8"))
+    assert latest["topic"] == "겨울방학"
+    assert latest["version"] == 2
+
+
+def test_main_revise_target_without_state_fails(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-key")
+    _seed_draft(tmp_path, "20261202-search-최근-글")
+    (tmp_path / "20261201-home-상태없는-글.txt").write_text("x", encoding="utf-8")
+    code = mp.main(["--revise", "고쳐", "--target", "상태없는", "--out-dir", str(tmp_path)])
+    assert code == 1
+    assert "상태 파일" in capsys.readouterr().err
+
+
+def test_done_removes_sidecar(tmp_path, monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    txt = _seed_draft(tmp_path, "20261201-search-발행")
+    assert mp.main(["--done", "--out-dir", str(tmp_path)]) == 0
+    assert not txt.with_suffix(".json").exists()
+
+
+def test_parse_args_target_requires_revise():
+    with pytest.raises(SystemExit):
+        mp.parse_args(["주제", "--target", "x"])

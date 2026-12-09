@@ -1400,7 +1400,7 @@ def latest_text_path(out_dir: Path, latest: dict[str, Any]) -> Path | None:
 def remove_draft_files(text_path: Path) -> list[Path]:
     """초안 txt와 같은 이름의 html을 지우고, 지운 파일 목록을 반환합니다."""
     removed: list[Path] = []
-    for path in (text_path, text_path.with_suffix(".html")):
+    for path in (text_path, text_path.with_suffix(".html"), text_path.with_suffix(".json")):
         if path.is_file():
             path.unlink()
             removed.append(path)
@@ -1488,12 +1488,39 @@ def save_latest(
         payload["model"] = model_used
     if research:
         payload["research"] = research
+    body = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
     path = latest_json_path(out_dir)
-    path.write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
+    path.write_text(body, encoding="utf-8")
+    # 글마다 상태 파일(같은 이름 .json)도 남겨 --target으로 이전 글을 고칠 수 있게 한다
+    if text_path is not None:
+        (out_dir / Path(str(text_path)).with_suffix(".json").name).write_text(
+            body, encoding="utf-8"
+        )
     return path
+
+
+def load_draft_state(out_dir: Path, target: str | None) -> dict[str, Any]:
+    """수정할 글의 상태. target이 없으면 latest.json, 있으면 파일명에 target이 든 글의 .json."""
+    if not target or not target.strip():
+        return load_latest(out_dir)
+    matches = find_drafts(out_dir, target)
+    if not matches:
+        raise FileNotFoundError(f"'{target}'이(가) 들어간 초안이 없습니다.")
+    if len(matches) > 1:
+        names = "\n".join(f"- {m.name}" for m in matches)
+        raise ValueError(f"'{target}'에 해당하는 초안이 여러 개입니다. 더 구체적으로:\n{names}")
+    state_path = matches[0].with_suffix(".json")
+    if state_path.is_file():
+        data = json.loads(state_path.read_text(encoding="utf-8"))
+    else:
+        data = load_latest(out_dir) if latest_json_path(out_dir).is_file() else {}
+        current = latest_text_path(out_dir, data) if data else None
+        if current is None or current.name != matches[0].name:
+            raise FileNotFoundError(f"수정에 필요한 상태 파일이 없습니다: {state_path.name}")
+    if not isinstance(data, dict):
+        raise ValueError(f"상태 파일 형식이 올바르지 않습니다: {state_path.name}")
+    data["text_path"] = str(matches[0])
+    return data
 
 
 def load_latest(out_dir: Path) -> dict[str, Any]:
@@ -1564,6 +1591,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="drafts/latest.json 기준으로 수정 (파일 지정 불필요)",
     )
     parser.add_argument(
+        "--target",
+        metavar="KEYWORD",
+        default=None,
+        help="--revise와 함께: 최근 글 대신 파일명에 KEYWORD가 든 글을 고침",
+    )
+    parser.add_argument(
         "--titles-only",
         action="store_true",
         help="--revise와 함께: 본문은 유지하고 제목 후보만 다시 생성",
@@ -1601,6 +1634,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error("주제를 주거나 --revise를 사용하세요.")
     if args.revise is not None and args.topic:
         parser.error("--revise 사용 시 주제 인자는 넣지 마세요 (latest.json 사용).")
+    if args.target is not None and args.revise is None:
+        parser.error("--target은 --revise와 함께 사용합니다.")
     if args.titles_only and args.revise is None:
         parser.error("--titles-only는 --revise와 함께 사용합니다.")
     return args
@@ -1645,7 +1680,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.revise is not None:
         try:
-            latest = load_latest(out_dir)
+            latest = load_draft_state(out_dir, args.target)
         except (OSError, ValueError, FileNotFoundError) as exc:
             print(f"오류: {exc}", file=sys.stderr)
             return 1
