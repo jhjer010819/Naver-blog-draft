@@ -1270,3 +1270,78 @@ def test_revise_draft_reuses_saved_research():
             blog_posts=[],
         )
     assert "맞벌이·한부모 가정 우선" in captured["prompt"]
+
+
+# ---------------------------------------------------------------------------
+# 함께 볼 글 후보 (글 목록 페이지)
+# ---------------------------------------------------------------------------
+
+def _fake_resp(body: bytes):
+    class FakeResp:
+        def read(self):
+            return body
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    return FakeResp()
+
+
+def _list_page(start: int, count: int, total: int) -> bytes:
+    import urllib.parse
+
+    items = [
+        {"logNo": str(1000 + i), "title": urllib.parse.quote_plus(f'글 {i} &quot;따옴표&quot;')}
+        for i in range(start, start + count)
+    ]
+    return json.dumps(
+        {"resultCode": "S", "postList": items, "totalCount": str(total)}
+    ).encode("utf-8")
+
+
+def test_fetch_blog_posts_list_pages_until_limit():
+    pages = [_list_page(0, 30, 63), _list_page(30, 30, 63), _list_page(60, 3, 63)]
+    calls: list[str] = []
+
+    def fake_urlopen(req, timeout=None):
+        calls.append(req.full_url)
+        return _fake_resp(pages[len(calls) - 1])
+
+    with patch.object(mp.urllib.request, "urlopen", side_effect=fake_urlopen):
+        posts = mp.fetch_blog_posts(limit=100)
+
+    assert len(calls) == 3
+    assert "currentPage=3" in calls[2]
+    assert len(posts) == 63
+    assert posts[0] == {
+        "title": '글 0 "따옴표"',
+        "url": "https://blog.naver.com/life_note26/1000",
+    }
+
+
+def test_fetch_blog_posts_list_respects_limit():
+    with patch.object(
+        mp.urllib.request, "urlopen", return_value=_fake_resp(_list_page(0, 30, 63))
+    ):
+        posts = mp.fetch_blog_posts(limit=10)
+    assert len(posts) == 10
+
+
+def test_fetch_blog_posts_falls_back_to_rss_and_cleans_url():
+    rss = (
+        "<rss><channel><item><title>글1</title>"
+        "<link>https://blog.naver.com/life_note26/11?fromRss=true&amp;trackingCode=rss</link>"
+        "</item></channel></rss>"
+    ).encode("utf-8")
+
+    def fake_urlopen(req, timeout=None):
+        if "PostTitleListAsync" in req.full_url:
+            raise mp.urllib.error.URLError("down")
+        return _fake_resp(rss)
+
+    with patch.object(mp.urllib.request, "urlopen", side_effect=fake_urlopen):
+        posts = mp.fetch_blog_posts()
+    assert posts == [{"title": "글1", "url": "https://blog.naver.com/life_note26/11"}]
