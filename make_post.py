@@ -29,7 +29,10 @@ import yaml
 ROOT = Path(__file__).resolve().parent
 MODES = ("search", "home")
 DEFAULT_MODE = "search"
-BLOG_RSS_URL = "https://rss.blog.naver.com/life_note26.xml"
+BLOG_ID = "life_note26"
+BLOG_RSS_URL = f"https://rss.blog.naver.com/{BLOG_ID}.xml"
+BLOG_LIST_URL = "https://blog.naver.com/PostTitleListAsync.naver"
+BLOG_POST_LIMIT = 100
 RELATED_SECTION_TITLE = "👇 함께보면 좋은글"
 LINKS_TXT_NAME = "links.txt"
 PREVIEW_HTML_NAME = "preview.html"
@@ -338,20 +341,75 @@ def research_block(research: dict[str, Any] | None, *, has_notes: bool) -> str:
 
 
 
-def fetch_blog_posts(
+def _http_get(url: str, timeout: float) -> bytes:
+    req = urllib.request.Request(url, headers={"User-Agent": "NaverBlogDraft/1.0"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read()
+
+
+def clean_post_url(url: str) -> str:
+    """RSS 추적용 쿼리(?fromRss=...)를 뗀 글 주소."""
+    return url.split("?", 1)[0].strip()
+
+
+def fetch_blog_posts_list(
+    blog_id: str = BLOG_ID,
+    *,
+    limit: int = BLOG_POST_LIMIT,
+    timeout: float = 10.0,
+    per_page: int = 30,
+) -> list[dict[str, str]]:
+    """블로그 글 목록 페이지(30개씩)를 넘기며 최근 글을 limit개까지 가져옵니다."""
+    import html as html_lib
+    import urllib.parse
+
+    posts: list[dict[str, str]] = []
+    page = 1
+    while len(posts) < limit:
+        query = urllib.parse.urlencode(
+            {
+                "blogId": blog_id,
+                "viewdate": "",
+                "currentPage": page,
+                "categoryNo": 0,
+                "parentCategoryNo": 0,
+                "countPerPage": per_page,
+            }
+        )
+        raw = _http_get(f"{BLOG_LIST_URL}?{query}", timeout)
+        text = raw.decode("utf-8", errors="replace").replace("\\'", "'")
+        data = json.loads(text)
+        items = data.get("postList") or []
+        if not items:
+            break
+        for item in items:
+            log_no = str(item.get("logNo") or "").strip()
+            title = html_lib.unescape(
+                urllib.parse.unquote_plus(str(item.get("title") or ""))
+            ).strip()
+            if log_no and title:
+                posts.append(
+                    {"title": title, "url": f"https://blog.naver.com/{blog_id}/{log_no}"}
+                )
+        try:
+            total = int(data.get("totalCount") or 0)
+        except (TypeError, ValueError):
+            total = 0
+        if len(items) < per_page or (total and page * per_page >= total):
+            break
+        page += 1
+    return posts[:limit]
+
+
+def fetch_blog_posts_rss(
     url: str = BLOG_RSS_URL,
     *,
-    limit: int = 15,
+    limit: int = 50,
     timeout: float = 10.0,
 ) -> list[dict[str, str]]:
-    """네이버 블로그 RSS에서 최근 글 제목·주소를 가져옵니다. 실패 시 빈 목록."""
+    """네이버 블로그 RSS(최대 50개)에서 최근 글 제목·주소를 가져옵니다. 실패 시 빈 목록."""
     try:
-        req = urllib.request.Request(
-            url,
-            headers={"User-Agent": "NaverBlogDraft/1.0"},
-        )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            raw = resp.read()
+        raw = _http_get(url, timeout)
     except (urllib.error.URLError, TimeoutError, OSError):
         return []
 
@@ -375,10 +433,21 @@ def fetch_blog_posts(
             title = (title_el.text or "").strip() if title_el is not None else ""
             link = (link_el.text or "").strip() if link_el is not None else ""
             if title and link:
-                posts.append({"title": title, "url": link})
+                posts.append({"title": title, "url": clean_post_url(link)})
             if len(posts) >= limit:
                 break
     return posts
+
+
+def fetch_blog_posts(*, limit: int = BLOG_POST_LIMIT) -> list[dict[str, str]]:
+    """함께 볼 글 후보: 글 목록 페이지로 limit개까지, 실패하면 RSS(최대 50개). 둘 다 실패 시 빈 목록."""
+    try:
+        posts = fetch_blog_posts_list(limit=limit)
+        if posts:
+            return posts
+    except Exception:  # noqa: BLE001 — 목록 실패 시 RSS로
+        pass
+    return fetch_blog_posts_rss(limit=min(limit, 50))
 
 
 def normalize_related_posts(
