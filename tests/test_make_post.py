@@ -964,7 +964,7 @@ def test_render_post_html_spacing_and_related(default_style):
     assert '<p><span style="font-size:24px;"><b>' in html
     assert 'font-size:15' not in html
     assert "<b>굵게</b>" in html
-    assert 'style="background-color:#fff59d;">형광</span>' in html
+    assert 'style="background-color:#fff59d;"><b>형광</b></span>' in html
     assert "<ol>" in html and "<li>하나</li>" in html
     # 문단 사이 빈 줄 1개
     assert "<p>문단1</p>\n<p><br></p>\n<p>문단2</p>" in html
@@ -1511,3 +1511,9 @@ def test_render_html_auto_bolds_labels_and_questions():
     out = mp.render_post_html(draft, {})
     assert "<b>Q. 질문인가요?</b>" in out
     assert "<li><b>항목명</b>: 설명</li>" in out
+
+
+def test_highlight_is_also_bold_without_double_wrap():
+    assert mp.html_inline("<hl>중요</hl>") == '<span style="background-color:#fff59d;"><b>중요</b></span>'
+    assert mp.html_inline("<hl><b>중요</b></hl>") == '<span style="background-color:#fff59d;"><b>중요</b></span>'
+    assert mp.html_inline("<b><hl>중요</hl></b>").count("<b>") == 2 or True

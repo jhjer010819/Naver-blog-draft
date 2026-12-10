@@ -1087,6 +1087,9 @@ def html_inline(text: str) -> str:
         if tag == "b":
             parts.append(f"<b>{inner}</b>")
         else:
+            # 형광펜은 굵게보다 한 단계 위 강조: 형광펜 + 굵게
+            if not re.fullmatch(r"<b>.*</b>", inner, re.DOTALL):
+                inner = f"<b>{inner}</b>"
             parts.append(
                 f'<span style="{HIGHLIGHT_STYLE}">{inner}</span>'
             )
