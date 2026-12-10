@@ -109,7 +109,6 @@ python make_post.py --done "겨울방학"                           # 파일명 
 | `YYYYMMDD-{mode}-제목.txt` | 게시판·제목 후보·본문 텍스트 (수정 시 같은 파일 덮어씀, 헤더에 `버전: N`) |
 | `YYYYMMDD-{mode}-제목.html` | 에디터 붙여넣기용 HTML 조각 |
 | `preview.html` | 브라우저 미리보기(최신) |
-| `links.txt` | 함께 볼 글 URL (한 줄씩) |
 | `latest.json` | 최근 글 JSON (수정용) |
 
 ## 설정 파일

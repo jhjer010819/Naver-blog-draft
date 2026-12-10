@@ -609,11 +609,10 @@ def test_main_writes_file_and_prints(tmp_path, capsys, monkeypatch):
     assert "👇 함께보면 좋은글" in preview
     assert "본문 서식 복사" in preview
     assert 'id="post-body"' in preview
-    links = (tmp_path / "links.txt").read_text(encoding="utf-8")
-    assert links == (
-        "https://blog.naver.com/life_note26/1\n"
-        "https://blog.naver.com/life_note26/2\n"
-    )
+    assert not (tmp_path / "links.txt").exists()
+    assert "https://blog.naver.com/life_note26/1" in out
+    assert out.rstrip().endswith("https://blog.naver.com/life_note26/2")
+    assert 'href="https://blog.naver.com/life_note26/1"' in html
     latest = json.loads((tmp_path / "latest.json").read_text(encoding="utf-8"))
     assert latest["topic"] == "주말 브런치"
     assert latest["mode"] == "search"
@@ -974,7 +973,11 @@ def test_render_post_html_spacing_and_related(default_style):
     # 섹션 구분선 기본 off
     assert html.count("<hr>") == 1
     assert "👇 함께보면 좋은글" in html
-    assert "<p>집에서 커피 맛내는 짧은 팁</p>\n<p><br></p>" in html
+    assert (
+        "<p>집에서 커피 맛내는 짧은 팁</p>\n"
+        '<p><a href="https://blog.naver.com/life_note26/1">https://blog.naver.com/life_note26/1</a></p>\n'
+        "<p><br></p>"
+    ) in html
     # hr는 함께 볼 글 앞에만
     assert html.index("<hr>") < html.index("👇 함께보면 좋은글")
 
@@ -1062,12 +1065,13 @@ def test_fetch_blog_posts_failure_returns_empty():
         assert mp.fetch_blog_posts() == []
 
 
-def test_format_links_txt_urls_only():
-    text = mp.format_links_txt(SAMPLE_RELATED)
-    assert text == (
-        "https://blog.naver.com/life_note26/1\n"
-        "https://blog.naver.com/life_note26/2\n"
-    )
+def test_render_post_appends_related_with_urls(default_style):
+    text = mp.render_post(SAMPLE_DRAFT, default_style)
+    body = text.split(mp.TITLE_CANDIDATES_SEPARATOR)[1]
+    tail = body[body.index("👇 함께보면 좋은글"):]
+    assert "https://blog.naver.com/life_note26/1" in tail
+    assert "https://blog.naver.com/life_note26/2" in tail
+    assert "<b>" not in tail
 
 
 def test_render_preview_html_wraps_fragment():
