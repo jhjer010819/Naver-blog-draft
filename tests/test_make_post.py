@@ -1492,3 +1492,22 @@ def test_done_removes_sidecar(tmp_path, monkeypatch):
 def test_parse_args_target_requires_revise():
     with pytest.raises(SystemExit):
         mp.parse_args(["주제", "--target", "x"])
+
+
+def test_auto_bold_label_and_questions():
+    assert mp.auto_bold_label("정가: 34,800원") == "<b>정가</b>: 34,800원"
+    assert mp.auto_bold_label("<b>이미</b>: 강조") == "<b>이미</b>: 강조"
+    assert mp.auto_bold_label("https://x.com 링크") == "https://x.com 링크"
+    assert mp.auto_bold_label("콜론 없는 항목") == "콜론 없는 항목"
+    assert mp.auto_bold_questions("Q. 되나요?\n네 됩니다.") == "<b>Q. 되나요?</b>\n네 됩니다."
+
+
+def test_render_html_auto_bolds_labels_and_questions():
+    draft = {
+        "title": "t", "intro": "i", "outro": "o",
+        "sections": [{"heading": "h", "paragraphs": ["Q. 질문인가요?"],
+                      "bullets": ["항목명: 설명"]}],
+    }
+    out = mp.render_post_html(draft, {})
+    assert "<b>Q. 질문인가요?</b>" in out
+    assert "<li><b>항목명</b>: 설명</li>" in out

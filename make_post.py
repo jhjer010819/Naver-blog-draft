@@ -1096,6 +1096,31 @@ def html_inline(text: str) -> str:
     return "".join(parts)
 
 
+_LABEL_RE = re.compile(r"^([^:<>\n]{1,25}?)(\s*):(?!//)")
+
+
+def auto_bold_label(item: str) -> str:
+    """목록 항목의 "항목명: 설명"에서 항목명을 굵게 합니다(이미 강조가 있으면 그대로)."""
+    if "<b>" in item.lower() or item.startswith("["):
+        return item
+    match = _LABEL_RE.match(item)
+    if not match or not match.group(1).strip():
+        return item
+    label = match.group(1).strip()
+    return f"<b>{label}</b>{item[match.end(1):]}"
+
+
+def auto_bold_questions(text: str) -> str:
+    """"Q. 질문" 줄을 굵게 합니다(이미 강조가 있으면 그대로)."""
+    lines = []
+    for line in text.split("\n"):
+        stripped = line.strip()
+        if stripped.startswith("Q.") and "<b>" not in stripped.lower():
+            line = line.replace(stripped, f"<b>{stripped}</b>", 1)
+        lines.append(line)
+    return "\n".join(lines)
+
+
 def clean_markdown(text: str) -> str:
     """스마트에디터용으로 마크다운·금지 태그 잔여물을 일반 텍스트로 정리합니다."""
     lines: list[str] = []
@@ -1292,6 +1317,7 @@ def render_post_html(draft: dict[str, Any], style: dict[str, Any]) -> str:
             chunks.append(HTML_BLANK)
 
     def add_paragraph(text: str) -> None:
+        text = auto_bold_questions(text)
         chunks.append(f"<p>{html_inline(text)}</p>")
 
     def add_heading(text: str) -> None:
@@ -1305,6 +1331,7 @@ def render_post_html(draft: dict[str, Any], style: dict[str, Any]) -> str:
         chunks.append(f"<{tag}>")
         for item in items:
             content = _strip_list_marker(item) if ordered else item
+            content = auto_bold_questions(auto_bold_label(content))
             chunks.append(f"<li>{html_inline(content)}</li>")
         chunks.append(f"</{tag}>")
 
