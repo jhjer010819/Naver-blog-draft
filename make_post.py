@@ -481,19 +481,6 @@ def normalize_related_posts(
     return filtered[:2]
 
 
-def format_links_txt(related_posts: list[dict[str, str]]) -> str:
-    """관련 글 url만 순서대로 한 줄씩."""
-    if not related_posts:
-        return ""
-    return "".join(f"{p['url']}\n" for p in related_posts if p.get("url"))
-
-
-def write_links_txt(out_dir: Path, related_posts: list[dict[str, str]]) -> Path:
-    path = out_dir / LINKS_TXT_NAME
-    path.write_text(format_links_txt(related_posts), encoding="utf-8")
-    return path
-
-
 def render_preview_html(fragment: str, *, title: str = "미리보기") -> str:
     """브라우저에서 볼 수 있게 HTML 조각을 감싼 preview 문서.
 
@@ -1236,7 +1223,20 @@ def render_post(
         ensure_trailing_blanks(blank_between)
         lines.append(outro)
 
-    body = clean_markdown("\n".join(lines))
+    related = draft.get("related_posts") or []
+    if related:
+        ensure_trailing_blanks(blank_between)
+        lines.append(RELATED_SECTION_TITLE)
+        for post in related:
+            lead = str(post.get("lead") or post.get("title") or "").strip()
+            url = clean_post_url(str(post.get("url") or ""))
+            if lead:
+                lines.append(lead)
+            if url:
+                lines.append(url)
+            append_blank(blank_between)
+
+    body = clean_markdown("\n".join(lines)).rstrip("\n") + "\n"
 
     candidates = draft.get("title_candidates")
     if not isinstance(candidates, list):
@@ -1359,9 +1359,13 @@ def render_post_html(draft: dict[str, Any], style: dict[str, Any]) -> str:
         add_paragraph(RELATED_SECTION_TITLE)
         for post in related:
             lead = str(post.get("lead") or post.get("title") or "").strip()
+            url = clean_post_url(str(post.get("url") or ""))
             if lead:
                 add_paragraph(lead)
-                add_blank(1)
+            if url:
+                safe = html_escape_text(url)
+                chunks.append(f'<p><a href="{safe}">{safe}</a></p>')
+            add_blank(1)
 
     return "\n".join(chunks) + ("\n" if chunks else "")
 
@@ -1407,7 +1411,7 @@ def remove_draft_files(text_path: Path) -> list[Path]:
     return removed
 
 
-SHARED_DRAFT_FILES = (LATEST_JSON_NAME, PREVIEW_HTML_NAME, LINKS_TXT_NAME)
+SHARED_DRAFT_FILES = (LATEST_JSON_NAME, PREVIEW_HTML_NAME, LINKS_TXT_NAME)  # links.txt는 예전 파일 정리용
 
 
 def find_drafts(out_dir: Path, keyword: str) -> list[Path]:
@@ -1424,7 +1428,7 @@ def done_draft(out_dir: Path, keyword: str | None) -> list[Path]:
     """발행한 초안을 drafts/에서 지웁니다.
 
     keyword가 없으면 latest.json이 가리키는 최근 글, 있으면 파일명에 keyword가 든 글 1개.
-    지운 글이 최근 글이면 latest.json·preview.html·links.txt도 지운다.
+    지운 글이 최근 글이면 latest.json·preview.html도 지운다.
     """
     latest: dict[str, Any] = {}
     if latest_json_path(out_dir).is_file():
@@ -1810,9 +1814,6 @@ def main(argv: list[str] | None = None) -> int:
         preview_path = write_preview_html(
             out_dir, html, title=draft.get("title") or "미리보기"
         )
-        links_path = write_links_txt(
-            out_dir, draft.get("related_posts") or []
-        )
         save_latest(
             out_dir,
             topic=topic or draft["title"],
@@ -1836,7 +1837,6 @@ def main(argv: list[str] | None = None) -> int:
     print(f"\n저장됨: {path}", file=sys.stderr)
     print(f"html: {html_path}", file=sys.stderr)
     print(f"preview: {preview_path}", file=sys.stderr)
-    print(f"links: {links_path}", file=sys.stderr)
     print(f"latest: {latest_json_path(out_dir)}", file=sys.stderr)
     if model_used:
         print(f"model: {model_used}", file=sys.stderr)
