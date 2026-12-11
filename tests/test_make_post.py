@@ -1517,3 +1517,8 @@ def test_highlight_is_also_bold_without_double_wrap():
     assert mp.html_inline("<hl>중요</hl>") == '<span style="background-color:#fff59d;"><b>중요</b></span>'
     assert mp.html_inline("<hl><b>중요</b></hl>") == '<span style="background-color:#fff59d;"><b>중요</b></span>'
     assert mp.html_inline("<b><hl>중요</hl></b>").count("<b>") == 2 or True
+
+
+def test_clean_markdown_keeps_bracket_note_before_parenthesis():
+    assert mp.clean_markdown("'마휘뿅'[확인 필요](영문명 X)").strip() == "'마휘뿅'[확인 필요](영문명 X)"
+    assert mp.clean_markdown("[링크](https://a.com)").strip() == "링크 https://a.com"
