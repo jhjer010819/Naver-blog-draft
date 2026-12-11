@@ -1134,7 +1134,7 @@ def clean_markdown(text: str) -> str:
     text = "\n".join(lines)
 
     # [텍스트](링크) → 텍스트 링크
-    text = re.sub(r"\[([^\]]+)\]\(([^)]+)\)", r"\1 \2", text)
+    text = re.sub(r"\[([^\]]+)\]\((https?://[^)]+)\)", r"\1 \2", text)
 
     # 인라인 코드 백틱 제거
     text = text.replace("`", "")
