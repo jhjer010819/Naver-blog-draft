@@ -1579,3 +1579,7 @@ def test_format_retries_and_reports_diffs(tmp_path, monkeypatch):
     assert rc == 0 and len(calls) == 2
     txt = next(tmp_path.glob("*.txt")).read_text(encoding="utf-8")
     assert "원문과 다른 곳 확인 필요" in txt
+
+
+def test_auto_bold_label_when_only_description_is_bold():
+    assert mp.auto_bold_label("실내화: <b>이름 꼭 쓰기</b>") == "<b>실내화</b>: <b>이름 꼭 쓰기</b>"

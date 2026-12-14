@@ -1257,7 +1257,7 @@ _LABEL_RE = re.compile(r"^([^:<>\n]{1,25}?)(\s*):(?!//)")
 
 def auto_bold_label(item: str) -> str:
     """목록 항목의 "항목명: 설명"에서 항목명을 굵게 합니다(이미 강조가 있으면 그대로)."""
-    if "<b>" in item.lower() or item.startswith("["):
+    if item.lower().startswith(("<b>", "<hl>")) or item.startswith("["):
         return item
     match = _LABEL_RE.match(item)
     if not match or not match.group(1).strip():
