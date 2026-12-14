@@ -1522,3 +1522,60 @@ def test_highlight_is_also_bold_without_double_wrap():
 def test_clean_markdown_keeps_bracket_note_before_parenthesis():
     assert mp.clean_markdown("'마휘뿅'[확인 필요](영문명 X)").strip() == "'마휘뿅'[확인 필요](영문명 X)"
     assert mp.clean_markdown("[링크](https://a.com)").strip() == "링크 https://a.com"
+
+
+def _fmt_draft(outro="맺음말."):
+    return {
+        "title": "제목 줄",
+        "title_candidates": ["a", "b", "c"],
+        "category": mp.CATEGORIES[0],
+        "intro": '도입 <b>"따옴표"</b> 문장.',
+        "sections": [{"heading": "📌 소제목", "paragraphs": [], "bullets": ["항목: 설명", "둘째"]}],
+        "outro": outro,
+        "related_posts": [],
+    }
+
+
+FMT_SRC = '제목 줄\n\n도입 "따옴표" 문장.\n\n📌 소제목\n- 항목: 설명\n- 둘째\n\n맺음말.'
+
+
+def test_format_differences_none_when_only_tags_and_markers_added():
+    assert mp.format_differences(FMT_SRC, _fmt_draft()) == []
+
+
+def test_format_differences_reports_changed_words():
+    diffs = mp.format_differences(FMT_SRC, _fmt_draft("맺음말입니다."))
+    assert diffs and "입니다" in diffs[0]
+
+
+def test_build_format_prompt_has_rules_text_and_posts():
+    prompt = mp.build_format_prompt(
+        FMT_SRC, blog_posts=[{"title": "글", "url": "https://blog.naver.com/x/1"}]
+    )
+    assert "글자를 바꾸거나" in prompt and "[강조 규칙]" in prompt
+    assert FMT_SRC in prompt and "https://blog.naver.com/x/1" in prompt
+
+
+def test_format_mode_writes_draft_with_summary(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    monkeypatch.setattr(mp, "fetch_blog_posts", lambda **_: [])
+    monkeypatch.setattr(mp, "format_draft", lambda *a, **k: _fmt_draft())
+    rc = mp.main(["--format-text", FMT_SRC, "--out-dir", str(tmp_path)])
+    assert rc == 0
+    txt = next(tmp_path.glob("*.txt")).read_text(encoding="utf-8")
+    assert "서식만 적용 (원문 글자 그대로)" in txt
+    assert '도입 "따옴표" 문장.' in txt
+
+
+def test_format_retries_and_reports_diffs(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    monkeypatch.setattr(mp, "fetch_blog_posts", lambda **_: [])
+    calls = []
+    def fake(*a, **k):
+        calls.append(1)
+        return _fmt_draft("맺음말입니다.")
+    monkeypatch.setattr(mp, "format_draft", fake)
+    rc = mp.main(["--format-text", FMT_SRC, "--out-dir", str(tmp_path)])
+    assert rc == 0 and len(calls) == 2
+    txt = next(tmp_path.glob("*.txt")).read_text(encoding="utf-8")
+    assert "원문과 다른 곳 확인 필요" in txt

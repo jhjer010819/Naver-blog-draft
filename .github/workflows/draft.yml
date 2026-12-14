@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: "new | revise | titles | done"
+        description: "new | revise | titles | done | format"
         required: true
         default: new
         type: choice
@@ -14,8 +14,9 @@ on:
           - revise
           - titles
           - done
+          - format
       mode:
-        description: "home | search (new일 때만 사용)"
+        description: "home | search (new·format일 때 사용)"
         required: true
         default: home
         type: choice
@@ -23,7 +24,7 @@ on:
           - home
           - search
       topic:
-        description: "주제 (new일 때)"
+        description: "주제 (new일 때) · format일 때는 제목 참고용 (선택)"
         required: false
         type: string
       notes:
@@ -36,6 +37,10 @@ on:
         type: string
       target:
         description: "고칠 글 파일명 일부 (revise / titles일 때, 비우면 최근 글)"
+        required: false
+        type: string
+      text:
+        description: "format일 때: 직접 쓴 글 전체 (글자는 그대로 두고 서식만 입힘)"
         required: false
         type: string
       research:
@@ -74,9 +79,13 @@ jobs:
         run: pip install -r requirements.txt
 
       - name: Validate inputs
+        env:
+          ACTION: ${{ inputs.action }}
+          TOPIC: ${{ inputs.topic }}
+          REQUEST: ${{ inputs.request }}
+          TEXT: ${{ inputs.text }}
         run: |
           set -euo pipefail
-          ACTION="${{ inputs.action }}"
           if [ -z "${GEMINI_API_KEY:-}" ]; then
             {
               echo "## Failed"
@@ -85,7 +94,7 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
-          if [ "$ACTION" = "new" ] && [ -z "${{ inputs.topic }}" ]; then
+          if [ "$ACTION" = "new" ] && [ -z "$TOPIC" ]; then
             {
               echo "## Failed"
               echo
@@ -93,7 +102,15 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
-          if { [ "$ACTION" = "revise" ] || [ "$ACTION" = "titles" ]; } && [ -z "${{ inputs.request }}" ]; then
+          if [ "$ACTION" = "format" ] && [ -z "$TEXT" ]; then
+            {
+              echo "## Failed"
+              echo
+              echo "\`action=format\`일 때 \`text\`(직접 쓴 글)가 필요합니다."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          if { [ "$ACTION" = "revise" ] || [ "$ACTION" = "titles" ]; } && [ -z "$REQUEST" ]; then
             {
               echo "## Failed"
               echo
@@ -104,15 +121,19 @@ jobs:
 
       - name: Generate draft
         id: generate
+        # 입력은 env로 넘겨 따옴표·$ 등이 셸에서 깨지지 않게 한다
+        env:
+          ACTION: ${{ inputs.action }}
+          MODE: ${{ inputs.mode }}
+          TOPIC: ${{ inputs.topic }}
+          NOTES: ${{ inputs.notes }}
+          REQUEST: ${{ inputs.request }}
+          TARGET: ${{ inputs.target }}
+          TEXT: ${{ inputs.text }}
+          RESEARCH: ${{ inputs.research }}
         run: |
           set +e
           mkdir -p drafts
-          ACTION="${{ inputs.action }}"
-          MODE="${{ inputs.mode }}"
-          TOPIC="${{ inputs.topic }}"
-          NOTES="${{ inputs.notes }}"
-          REQUEST="${{ inputs.request }}"
-          TARGET="${{ inputs.target }}"
 
           ARGS=()
           case "$ACTION" in
@@ -121,7 +142,7 @@ jobs:
               if [ -n "$NOTES" ]; then
                 ARGS+=(--notes-text "$NOTES")
               fi
-              if [ "${{ inputs.research }}" = "false" ]; then
+              if [ "$RESEARCH" = "false" ]; then
                 ARGS+=(--no-research)
               fi
               ;;
@@ -135,6 +156,11 @@ jobs:
               ;;
             done)
               ARGS+=(--done "$REQUEST" --out-dir drafts)
+              ;;
+            format)
+              printf '%s' "$TEXT" > /tmp/format_source.txt
+              ARGS+=(--format-file /tmp/format_source.txt --mode "$MODE" --out-dir drafts)
+              if [ -n "$TOPIC" ]; then ARGS=("$TOPIC" "${ARGS[@]}"); fi
               ;;
             *)
               echo "알 수 없는 action: $ACTION" > err.log
@@ -222,6 +248,10 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Commit and push to main
+        env:
+          ACTION: ${{ steps.generate.outputs.action }}
+          MODE: ${{ steps.generate.outputs.mode }}
+          TOPIC: ${{ steps.generate.outputs.topic }}
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
@@ -233,9 +263,6 @@ jobs:
             exit 0
           fi
 
-          ACTION="${{ steps.generate.outputs.action }}"
-          MODE="${{ steps.generate.outputs.mode }}"
-          TOPIC="${{ steps.generate.outputs.topic }}"
           TOPIC_SHORT="$(printf '%s' "$TOPIC" | cut -c1-40)"
           MSG="draft: ${ACTION} ${MODE} ${TOPIC_SHORT}"
 
