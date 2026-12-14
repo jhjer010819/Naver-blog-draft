@@ -852,6 +852,159 @@ def normalize_draft(
     }
 
 
+# ---------------------------------------------------------------------------
+# 서식만 입히기 (직접 쓴 글)
+# ---------------------------------------------------------------------------
+
+FORMAT_INSTRUCTIONS = """너는 네이버 블로그 편집자다. 아래 [원문]은 글쓴이가 직접 쓴 완성된 글이다.
+글은 고치지 말고 서식만 입힌다.
+
+[절대 규칙]
+- 원문의 글자를 바꾸거나, 빼거나, 더하지 않는다. 맞춤법·띄어쓰기·말투·이모지·문장부호도 그대로 둔다.
+- 문장 순서도 그대로 둔다. 할 수 있는 일은 원문을 필드로 나누고 <b>, <hl> 태그를 감싸는 것뿐이다.
+
+[나누는 법]
+- title: 원문 첫 줄이 제목이면 그 줄. 제목이 없으면 내용에 맞게 새로 짓는다.
+- intro: 첫 소제목 전까지의 문단.
+- sections: 소제목 줄(이모지나 번호로 시작하는 짧은 줄, 질문형 짧은 줄 등)마다 하나.
+  heading은 소제목 줄 그대로. 그 아래 문단은 paragraphs, 목록 줄(-, •, *, 1. 등으로 시작하거나 "항목: 설명" 꼴로 이어진 줄)은 bullets.
+  목록 기호(-, •, *)는 떼고 넣는다. 번호(1. ①)는 그대로 둔다.
+- 원문에서 빈 줄로 나뉜 문단은 paragraphs에서도 따로 둔다.
+- outro: 마지막 소제목 섹션 뒤에 오는 맺음 문단. 없으면 마지막 섹션의 마지막 문단을 옮기지 말고 빈 문자열로 둔다.
+- title_candidates: 제목 후보 3개 (여기만 새로 지어도 된다). category: 게시판 분류.
+- related_posts: 아래 목록이 있으면 글과 관련된 1~2개를 고르고 lead(안내 한 줄)를 새로 쓴다.
+"""
+
+
+def _emphasis_rules(root: Path | None = None) -> str:
+    """style_voice.txt의 '7. 강조' 규칙만 잘라 옵니다."""
+    try:
+        voice = style_voice_path(root).read_text(encoding="utf-8")
+    except OSError:
+        return EMPHASIS_DESCRIPTION
+    match = re.search(r"^7\. 강조\n(.*?)(?=^\d+\. |\Z)", voice, re.M | re.S)
+    if not match:
+        return EMPHASIS_DESCRIPTION
+    return "[강조 규칙]\n" + match.group(1).strip()
+
+
+def build_format_prompt(
+    text: str,
+    *,
+    title_hint: str | None = None,
+    blog_posts: list[dict[str, str]] | None = None,
+    root: Path | None = None,
+) -> str:
+    prompt = FORMAT_INSTRUCTIONS + "\n" + _emphasis_rules(root) + "\n"
+    if title_hint and title_hint.strip():
+        prompt += f"\n제목 참고: {title_hint.strip()}\n"
+    if blog_posts:
+        lines = ["\n[함께 보면 좋은 글 후보 목록]"]
+        for i, post in enumerate(blog_posts, 1):
+            lines.append(f"{i}. {post['title']} | {post['url']}")
+        lines.append("목록에 없는 url은 쓰지 않는다.")
+        prompt += "\n".join(lines) + "\n"
+    else:
+        prompt += "\nrelated_posts는 빈 배열로 둔다.\n"
+    prompt += f"\n[원문]\n{text.strip()}\n[원문 끝]\n"
+    return prompt
+
+
+_LIST_MARK_RE = re.compile(r"^\s*(?:[-•*·▪︎▶►]\s+|#{1,6}\s+)", re.M)
+
+
+def _comparable(text: str) -> str:
+    """서식 검증용: 태그·목록 기호·마크다운·공백을 뺀 글자열."""
+    text = strip_inline_tags(text)
+    text = _LIST_MARK_RE.sub("", text)
+    text = text.replace("**", "").replace("__", "")
+    return re.sub(r"\s+", "", text)
+
+
+def format_differences(
+    original: str, draft: dict[str, Any], *, limit: int = 5
+) -> list[str]:
+    """원문과 서식 적용본의 본문 글자가 다른 곳을 짧게 돌려줍니다 (제목·함께 볼 글 제외)."""
+    import difflib
+
+    body = "\n".join(
+        [draft.get("intro", "")]
+        + [
+            "\n".join(
+                [sec.get("heading", "")]
+                + list(sec.get("paragraphs") or [])
+                + list(sec.get("bullets") or [])
+            )
+            for sec in draft.get("sections") or []
+        ]
+        + [draft.get("outro", "")]
+    )
+    src = _comparable(original)
+    out = _comparable(body)
+    title = _comparable(draft.get("title", ""))
+    # 원문 첫머리의 제목 줄은 title로 빠지므로 비교에서 뺀다
+    if title and src.startswith(title) and not out.startswith(title):
+        src = src[len(title):]
+    diffs: list[str] = []
+    matcher = difflib.SequenceMatcher(None, src, out, autojunk=False)
+    for op, i1, i2, j1, j2 in matcher.get_opcodes():
+        if op == "equal":
+            continue
+        before, after = src[i1:i2][:30], out[j1:j2][:30]
+        if op == "delete":
+            diffs.append(f"빠짐 「{before}」")
+        elif op == "insert":
+            diffs.append(f"추가됨 「{after}」")
+        else:
+            diffs.append(f"「{before}」→「{after}」")
+    if len(diffs) > limit:
+        diffs = diffs[:limit] + [f"외 {len(diffs) - limit}곳"]
+    return diffs
+
+
+def format_draft(
+    text: str,
+    *,
+    model: str,
+    api_key: str,
+    title_hint: str | None = None,
+    blog_posts: list[dict[str, str]] | None = None,
+) -> dict[str, Any]:
+    posts = blog_posts if blog_posts is not None else []
+    prompt = build_format_prompt(text, title_hint=title_hint, blog_posts=posts)
+    data = _generate_json(prompt, model=model, api_key=api_key, schema=POST_SCHEMA)
+    return normalize_draft(data, allowed_related=posts)
+
+
+def format_draft_with_retry(
+    text: str,
+    *,
+    models: list[str],
+    api_key: str,
+    title_hint: str | None = None,
+    blog_posts: list[dict[str, str]] | None = None,
+    attempts: int = 2,
+) -> tuple[dict[str, Any], str, list[str]]:
+    """서식 적용. 원문과 달라진 곳이 있으면 한 번 더 시도하고 가장 나은 결과를 씁니다."""
+    best: tuple[dict[str, Any], str, list[str]] | None = None
+    for _ in range(max(1, attempts)):
+        draft, model = call_with_model_fallback(
+            "서식 적용",
+            models,
+            lambda m: format_draft(
+                text, model=m, api_key=api_key,
+                title_hint=title_hint, blog_posts=blog_posts,
+            ),
+        )
+        diffs = format_differences(text, draft)
+        if best is None or len(diffs) < len(best[2]):
+            best = (draft, model, diffs)
+        if not diffs:
+            break
+    assert best is not None
+    return best
+
+
 def load_models(config: dict[str, Any]) -> list[str]:
     """config.yaml의 models 목록을 검증해 반환합니다."""
     raw = config.get("models")
@@ -1613,6 +1766,20 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         metavar="KEYWORD",
         help="발행한 초안을 drafts/에서 삭제 (생략 시 최근 글, KEYWORD는 파일명 일부)",
     )
+    format_group = parser.add_mutually_exclusive_group()
+    format_group.add_argument(
+        "--format-text",
+        default=None,
+        metavar="TEXT",
+        help="직접 쓴 글에 서식만 입힘 (글자는 그대로, topic은 제목 참고용으로 선택)",
+    )
+    format_group.add_argument(
+        "--format-file",
+        type=Path,
+        default=None,
+        metavar="PATH",
+        help="--format-text와 같지만 텍스트 파일에서 읽음",
+    )
     parser.add_argument(
         "--no-research",
         action="store_true",
@@ -1664,6 +1831,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         if args.revise is not None or args.topic:
             parser.error("--done은 주제나 --revise와 함께 쓰지 않습니다.")
         return args
+    args.format_mode = args.format_text is not None or args.format_file is not None
+    if args.format_mode:
+        if args.revise is not None:
+            parser.error("--format-text/--format-file은 --revise와 함께 쓰지 않습니다.")
+        return args
     if args.revise is None and not args.topic:
         parser.error("주제를 주거나 --revise를 사용하세요.")
     if args.revise is not None and args.topic:
@@ -1712,7 +1884,45 @@ def main(argv: list[str] | None = None) -> int:
         print(f"오류: 설정 파일을 읽을 수 없습니다: {exc}", file=sys.stderr)
         return 1
 
-    if args.revise is not None:
+    if args.format_mode:
+        mode = args.mode
+        notes = None
+        if args.format_text is not None:
+            source_text = args.format_text
+        else:
+            try:
+                source_text = args.format_file.read_text(encoding="utf-8")
+            except OSError as exc:
+                print(f"오류: 글 파일을 읽을 수 없습니다: {exc}", file=sys.stderr)
+                return 1
+        if not source_text.strip():
+            print("오류: 서식을 입힐 글이 비어 있습니다.", file=sys.stderr)
+            return 1
+        blog_posts = fetch_blog_posts()
+        try:
+            draft, model_used, diffs = format_draft_with_retry(
+                source_text,
+                models=models,
+                api_key=api_key,
+                title_hint=args.topic,
+                blog_posts=blog_posts,
+            )
+        except Exception as exc:  # noqa: BLE001
+            print(f"오류: {exc}", file=sys.stderr)
+            return 1
+        if diffs:
+            changes_summary = (
+                "서식만 적용 - 원문과 다른 곳 확인 필요: " + ", ".join(diffs)
+            )
+        else:
+            changes_summary = "서식만 적용 (원문 글자 그대로)"
+        topic = args.topic or draft["title"]
+        notes = source_text
+        text = render_post(
+            draft, style, changes_summary=changes_summary, model_used=model_used
+        )
+        html = render_post_html(draft, style)
+    elif args.revise is not None:
         try:
             latest = load_draft_state(out_dir, args.target)
         except (OSError, ValueError, FileNotFoundError) as exc:

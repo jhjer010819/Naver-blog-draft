@@ -80,6 +80,7 @@ python make_post.py --revise "도입 짧게" --target "겨울방학"      # 최�
 python make_post.py "주말 브런치" --no-research                  # 자료조사 건너뛰기
 python make_post.py --done                                      # 발행한 최근 글 삭제
 python make_post.py --done "겨울방학"                           # 파일명 일부로 지정해 삭제
+python make_post.py --format-file 내글.txt --mode home         # 직접 쓴 글에 서식만 입힘 (글자는 그대로)
 ```
 
 ### 자료조사 단계
