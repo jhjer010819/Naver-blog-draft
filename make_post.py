@@ -865,12 +865,12 @@ FORMAT_INSTRUCTIONS = """너는 네이버 블로그 편집자다. 아래 [원문
 
 [나누는 법]
 - title: 원문 첫 줄이 제목이면 그 줄. 제목이 없으면 내용에 맞게 새로 짓는다.
-- intro: 첫 소제목 전까지의 문단.
+- intro: 첫 소제목 전까지의 문단. 문단이 여러 개면 빈 줄(\\n\\n)로 구분해 한 문자열에 넣는다.
 - sections: 소제목 줄(이모지나 번호로 시작하는 짧은 줄, 질문형 짧은 줄 등)마다 하나.
   heading은 소제목 줄 그대로. 그 아래 문단은 paragraphs, 목록 줄(-, •, *, 1. 등으로 시작하거나 "항목: 설명" 꼴로 이어진 줄)은 bullets.
   목록 기호(-, •, *)는 떼고 넣는다. 번호(1. ①)는 그대로 둔다.
 - 원문에서 빈 줄로 나뉜 문단은 paragraphs에서도 따로 둔다.
-- outro: 마지막 소제목 섹션 뒤에 오는 맺음 문단. 없으면 마지막 섹션의 마지막 문단을 옮기지 말고 빈 문자열로 둔다.
+- outro: 마지막 소제목 섹션 뒤에 오는 맺음 문단 (여러 개면 빈 줄로 구분). 없으면 마지막 섹션의 마지막 문단을 옮기지 말고 빈 문자열로 둔다.
 - title_candidates: 제목 후보 3개 (여기만 새로 지어도 된다). category: 게시판 분류.
 - related_posts: 아래 목록이 있으면 글과 관련된 1~2개를 고르고 lead(안내 한 줄)를 새로 쓴다.
 """
@@ -1305,6 +1305,11 @@ def clean_markdown(text: str) -> str:
     return text.strip() + "\n"
 
 
+def split_paragraphs(text: str) -> list[str]:
+    """빈 줄로 나뉜 문단을 나눕니다 (intro/outro에 문단이 여러 개일 때)."""
+    return [p.strip() for p in re.split(r"\n\s*\n", text.strip()) if p.strip()]
+
+
 def _is_ordered_list(items: list[str]) -> bool:
     if not items:
         return False
@@ -1369,9 +1374,10 @@ def render_post(
         lines.append(title)
         append_blank(blank_between)
 
-    intro = draft["intro"].strip()
-    if intro:
-        lines.append(intro)
+    for i, para in enumerate(split_paragraphs(draft["intro"])):
+        if i > 0:
+            append_blank(blank_between)
+        lines.append(para)
 
     for section in draft["sections"]:
         ensure_trailing_blanks(blank_before)
@@ -1399,10 +1405,9 @@ def render_post(
             append_blank(blank_between)
             lines.append(image_text)
 
-    outro = draft["outro"].strip()
-    if outro:
+    for i, para in enumerate(split_paragraphs(draft["outro"])):
         ensure_trailing_blanks(blank_between)
-        lines.append(outro)
+        lines.append(para)
 
     related = draft.get("related_posts") or []
     if related:
@@ -1496,9 +1501,10 @@ def render_post_html(draft: dict[str, Any], style: dict[str, Any]) -> str:
         add_heading(title)
         add_blank(1)
 
-    intro = draft.get("intro", "").strip()
-    if intro:
-        add_paragraph(intro)
+    for i, para in enumerate(split_paragraphs(draft.get("intro", ""))):
+        if i > 0:
+            add_blank(1)
+        add_paragraph(para)
 
     sections = draft.get("sections") or []
     for idx, section in enumerate(sections):
@@ -1531,10 +1537,9 @@ def render_post_html(draft: dict[str, Any], style: dict[str, Any]) -> str:
             add_blank(1)
             add_paragraph(image_text)
 
-    outro = draft.get("outro", "").strip()
-    if outro:
+    for para in split_paragraphs(draft.get("outro", "")):
         add_blank(1)
-        add_paragraph(outro)
+        add_paragraph(para)
 
     related = draft.get("related_posts") or []
     if related:

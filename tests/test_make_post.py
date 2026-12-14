@@ -1583,3 +1583,12 @@ def test_format_retries_and_reports_diffs(tmp_path, monkeypatch):
 
 def test_auto_bold_label_when_only_description_is_bold():
     assert mp.auto_bold_label("실내화: <b>이름 꼭 쓰기</b>") == "<b>실내화</b>: <b>이름 꼭 쓰기</b>"
+
+
+def test_intro_with_blank_lines_renders_as_separate_paragraphs():
+    draft = {"title": "t", "intro": "첫 문단\n\n둘째 문단", "outro": "끝",
+             "sections": [{"heading": "h", "paragraphs": ["p"], "bullets": []}]}
+    html = mp.render_post_html(draft, {})
+    assert "<p>첫 문단</p>\n<p><br></p>\n<p>둘째 문단</p>" in html
+    txt = mp.render_post(draft, {})
+    assert "첫 문단\n\n둘째 문단" in txt
