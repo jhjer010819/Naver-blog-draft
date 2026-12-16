@@ -156,7 +156,7 @@ def test_render_post_basic_layout(default_style):
     text = mp.render_post(SAMPLE_DRAFT, default_style)
     body = _body_after_separator(text)
 
-    assert body.startswith("주말 브런치 집에서 만들기\n")
+    assert not body.startswith("주말 브런치 집에서 만들기\n")
     assert "주말에 카페 줄 서기 싫다면" in body
     assert "\n재료는 단순하게\n" in body
     assert "\n플레이팅 팁\n" in body
@@ -192,7 +192,7 @@ def test_render_search_mode_passthrough(default_style):
     text = mp.render_post(SEARCH_DRAFT, default_style)
     body = _body_after_separator(text)
 
-    assert body.startswith("주말 브런치 재료 고르는 법\n")
+    assert not body.startswith("주말 브런치 재료 고르는 법\n")
     assert "\n필수 재료 체크리스트\n\n" in body
     assert "\n자주 하는 질문\n\n" in body
     assert "사워도우 또는 식빵 1봉\n달걀 2~3개\n아보카도 또는 토마토" in body
@@ -208,7 +208,7 @@ def test_render_home_mode_passthrough(default_style):
     text = mp.render_post(HOME_DRAFT, default_style)
     body = _body_after_separator(text)
 
-    assert body.startswith("주말에 집에서 브런치 해 봤어요\n")
+    assert not body.startswith("주말에 집에서 브런치 해 봤어요\n")
     assert "\n🍳 재료는 이렇게\n\n" in body
     assert "\n💬 자주 묻는 질문\n\n" in body
     assert "✨ 사워도우나 식빵\n✨ 달걀 2~3개" in body
@@ -233,7 +233,7 @@ def test_render_title_candidates_three_and_separator(default_style):
         "",
         *SAMPLE_DRAFT["title_candidates"],
     ]
-    assert body.startswith("주말 브런치 집에서 만들기\n")
+    assert not body.startswith("주말 브런치 집에서 만들기\n")
     assert text.index(mp.TITLE_CANDIDATES_SEPARATOR) < text.index(
         "주말에 카페 줄 서기 싫다면"
     )
@@ -345,7 +345,7 @@ def test_render_strips_markdown_leftovers(default_style):
     assert "__" not in body
     assert "`" not in body
     assert "](" not in body
-    assert body.startswith("주말 브런치\n")
+    assert not body.startswith("주말 브런치\n")
     assert "\n재료\n" in body
     assert "빵과 계란이면 충분해요." in body
     assert "중요: 신선한 재료" in body
@@ -751,7 +751,7 @@ def test_render_post_with_changes_summary(default_style):
     )
     assert "바뀐 곳: 도입 문장 톤 완화\n\n주말 브런치 집에서 만들기\n" in text
     body = _body_after_separator(text)
-    assert body.startswith("주말 브런치 집에서 만들기\n")
+    assert not body.startswith("주말 브런치 집에서 만들기\n")
 
 
 def test_save_and_load_latest(tmp_path):
@@ -1592,3 +1592,20 @@ def test_intro_with_blank_lines_renders_as_separate_paragraphs():
     assert "<p>첫 문단</p>\n<p><br></p>\n<p>둘째 문단</p>" in html
     txt = mp.render_post(draft, {})
     assert "첫 문단\n\n둘째 문단" in txt
+
+
+def test_body_starts_without_title_in_txt_and_html():
+    draft = {
+        "title": "본문에 없어야 할 제목",
+        "title_candidates": ["다른 후보 1", "다른 후보 2", "다른 후보 3"],
+        "intro": "도입 문장입니다.",
+        "sections": [{"heading": "소제목", "paragraphs": ["문단"], "bullets": []}],
+        "outro": "마무리.",
+    }
+    text = mp.render_post(draft, {})
+    header, body = text.split("\n----------\n\n", 1)
+    assert body.startswith("도입 문장입니다.")
+    assert "본문에 없어야 할 제목" in header.splitlines()
+    html = mp.render_post_html(draft, {})
+    assert "본문에 없어야 할 제목" not in html
+    assert html.lstrip().startswith("<p>도입 문장입니다.")
