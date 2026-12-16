@@ -1336,6 +1336,7 @@ def render_post(
     - 소제목 앞뒤 빈 줄, 문단 사이 빈 줄은 style.yaml
     - 이미지 위치 표시는 style에서 끈 경우 생략
     - 맨 위 게시판 줄, 사용한 모델 줄, 수정본이면 "바뀐 곳: ..." (제목 후보 위)
+    - 구분선 아래는 제목 없이 도입부터 바로 시작
     """
     heading_cfg = style.get("heading") or {}
     para_cfg = style.get("paragraph") or {}
@@ -1369,10 +1370,8 @@ def render_post(
         if need > 0:
             append_blank(need)
 
+    # 제목은 구분선 위 제목 후보에만 둔다 (본문에 다시 쓰지 않음)
     title = draft["title"].strip()
-    if title:
-        lines.append(title)
-        append_blank(blank_between)
 
     for i, para in enumerate(split_paragraphs(draft["intro"])):
         if i > 0:
@@ -1428,8 +1427,9 @@ def render_post(
     if not isinstance(candidates, list):
         candidates = []
     candidates = [str(c).strip() for c in candidates if str(c).strip()]
-    if not candidates and title:
-        candidates = [title]
+    if title and title not in candidates:
+        # 본문에 제목이 없으므로, 확정 제목은 제목 후보 맨 앞에 꼭 둔다
+        candidates = [title] + candidates[:2]
 
     header_parts: list[str] = []
     category = str(draft.get("category") or "").strip()
@@ -1461,7 +1461,7 @@ def render_post_html(draft: dict[str, Any], style: dict[str, Any]) -> str:
 
     - 문단 사이 빈 줄 1개, 소제목 앞 2개·뒤 1개 (<p><br></p>)
     - 본문 글자 크기 미지정, 소제목만 24px
-    - 제목 후보·게시판·바뀐 곳 줄은 넣지 않음
+    - 제목·제목 후보·게시판·바뀐 곳 줄은 넣지 않음 (본문부터 시작)
     - 섹션 구분선은 style.section_divider (기본 끔)
     - 본문 끝 → <hr> → 함께보면 좋은글 → lead+빈줄
     """
@@ -1496,10 +1496,7 @@ def render_post_html(draft: dict[str, Any], style: dict[str, Any]) -> str:
             chunks.append(f"<li>{html_inline(content)}</li>")
         chunks.append(f"</{tag}>")
 
-    title = draft.get("title", "").strip()
-    if title:
-        add_heading(title)
-        add_blank(1)
+    # 제목은 네이버 제목 칸에 따로 넣으므로 본문 HTML에는 넣지 않음
 
     for i, para in enumerate(split_paragraphs(draft.get("intro", ""))):
         if i > 0:
