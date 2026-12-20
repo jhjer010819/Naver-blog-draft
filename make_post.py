@@ -783,6 +783,14 @@ def revise_draft(
     return revised, summary
 
 
+_ANGLE_TEXT_RE = re.compile(r"<(?!/?(?:b|hl)>)([^<>\n]{1,40})>", re.I)
+
+
+def soften_angle_brackets(text: str) -> str:
+    """<방학 특강>처럼 꺾쇠로 감싼 글자는 태그로 지워지지 않게 〈방학 특강〉으로 바꿉니다."""
+    return _ANGLE_TEXT_RE.sub(r"〈\1〉", text)
+
+
 def normalize_draft(
     data: Any,
     *,
@@ -815,18 +823,25 @@ def normalize_draft(
             )
         normalized_sections.append(
             {
-                "heading": heading.strip(),
-                "paragraphs": [str(p).strip() for p in paragraphs if str(p).strip()],
-                "bullets": [str(b).strip() for b in bullets if str(b).strip()],
+                "heading": soften_angle_brackets(heading.strip()),
+                "paragraphs": [
+                    soften_angle_brackets(str(p).strip())
+                    for p in paragraphs if str(p).strip()
+                ],
+                "bullets": [
+                    soften_angle_brackets(str(b).strip())
+                    for b in bullets if str(b).strip()
+                ],
             }
         )
 
-    title = data["title"].strip()
+    title = soften_angle_brackets(data["title"].strip())
     raw_candidates = data.get("title_candidates")
     if not isinstance(raw_candidates, list):
         raw_candidates = []
     title_candidates = [
-        str(c).strip() for c in raw_candidates if str(c).strip()
+        soften_angle_brackets(str(c).strip())
+        for c in raw_candidates if str(c).strip()
     ]
     if not title_candidates:
         title_candidates = [title]
@@ -845,9 +860,9 @@ def normalize_draft(
         "title": title,
         "title_candidates": title_candidates,
         "category": category,
-        "intro": data["intro"].strip(),
+        "intro": soften_angle_brackets(data["intro"].strip()),
         "sections": normalized_sections,
-        "outro": data["outro"].strip(),
+        "outro": soften_angle_brackets(data["outro"].strip()),
         "related_posts": related_posts,
     }
 
@@ -915,7 +930,7 @@ _LIST_MARK_RE = re.compile(r"^\s*(?:[-•*·▪︎▶►]\s+|#{1,6}\s+)", re.M)
 
 def _comparable(text: str) -> str:
     """서식 검증용: 태그·목록 기호·마크다운·공백을 뺀 글자열."""
-    text = strip_inline_tags(text)
+    text = strip_inline_tags(soften_angle_brackets(text))
     text = _LIST_MARK_RE.sub("", text)
     text = text.replace("**", "").replace("__", "")
     return re.sub(r"\s+", "", text)

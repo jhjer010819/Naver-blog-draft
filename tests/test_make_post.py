@@ -1609,3 +1609,21 @@ def test_body_starts_without_title_in_txt_and_html():
     html = mp.render_post_html(draft, {})
     assert "본문에 없어야 할 제목" not in html
     assert html.lstrip().startswith("<p>도입 문장입니다.")
+
+
+def test_angle_bracket_text_survives_as_soft_brackets():
+    assert mp.soften_angle_brackets("<방학 특강> 신청") == "〈방학 특강〉 신청"
+    assert mp.soften_angle_brackets("<b>굵게</b> <hl>형광</hl>") == "<b>굵게</b> <hl>형광</hl>"
+    data = {
+        "title": "제목",
+        "intro": "<우리 학교> 안내",
+        "outro": "",
+        "sections": [{"heading": "소제목", "paragraphs": ["<b>꼭</b> <방학 특강> 확인"], "bullets": []}],
+    }
+    draft = mp.normalize_draft(data)
+    text = mp.render_post(draft, {})
+    assert "〈우리 학교〉 안내" in text and "〈방학 특강〉 확인" in text
+    html = mp.render_post_html(draft, {})
+    assert "〈방학 특강〉" in html and "<b>꼭</b>" in html
+    src = "<우리 학교> 안내\n\n소제목\n\n꼭 <방학 특강> 확인"
+    assert mp.format_differences(src, draft) == []
