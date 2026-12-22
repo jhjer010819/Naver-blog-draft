@@ -226,6 +226,43 @@ def load_system_instructions(
     return f"{voice}\n\n{mode_prompt}\n"
 
 
+NOTES_PREFIX = "메모:"
+NOTES_MODE_LABELS = {"hint": "힌트 (자료조사로 내용 채움)", "outline": "뼈대 (주신 구성·사실에 살 붙이고 잇기)"}
+OUTLINE_MIN_CHARS = 300
+OUTLINE_MIN_LINES = 5
+_NOTES_MODE_PREFIX_RE = re.compile(r"^\s*(뼈대|힌트)\s*[:：]\s*")
+
+
+def classify_notes(notes: str | None) -> tuple[str | None, str | None]:
+    """메모를 힌트(짧은 메모)와 뼈대(긴 메모)로 나눕니다.
+
+    메모 맨 앞에 "뼈대:" 또는 "힌트:"가 있으면 그대로 따르고 그 말머리는 뗍니다.
+    없으면 길이로 판단합니다: 300자 이상이거나 내용 있는 줄이 5줄 이상이면 뼈대.
+    """
+    if not notes or not notes.strip():
+        return None, notes
+    match = _NOTES_MODE_PREFIX_RE.match(notes)
+    if match:
+        mode = "outline" if match.group(1) == "뼈대" else "hint"
+        return mode, notes[match.end():].strip()
+    text = notes.strip()
+    lines = [line for line in text.splitlines() if line.strip()]
+    if len(text) >= OUTLINE_MIN_CHARS or len(lines) >= OUTLINE_MIN_LINES:
+        return "outline", text
+    return "hint", text
+
+
+OUTLINE_RULES = """[뼈대 메모 규칙 - 위 [정보 채우기]보다 우선한다]
+글쓴이가 글의 구성과 사실을 메모로 다 줬다. 이 글에서 할 일은 뼈대에 살을 붙이고 자연스럽게 잇는 것이다.
+- 메모의 구성(섹션 순서, 소제목의 의도)을 따르고, 메모의 항목과 사실은 빠짐없이 쓴다.
+- 살 붙이기: 메모에 적힌 내용이 왜 그런지, 무슨 뜻인지, 어떤 상황에서 해당하는지 독자가 이해하기 쉽게 풀어 설명한다. 짧은 메모 문장을 읽기 좋은 문장으로 늘린다.
+- 잇기: 도입·섹션 첫 문장·항목 사이·마무리를 자연스러운 문장으로 연결한다.
+- 메모에 없는 새 사실은 덧붙이지 않는다: 숫자, 날짜·시간, 금액, 서류·앱·기관 이름, 절차 단계, 구체적인 예시 상황.
+- 메모의 표현을 더 구체적인 사실로 바꾸지 않는다. (예: 메모가 "가정방문"이면 "주민센터 공무원 가정방문"처럼 주체나 세부를 지어 붙이지 않는다.)
+- Q&A는 메모에 있는 질문을 쓴다. 메모에 Q&A가 없으면 메모 내용만으로 답할 수 있는 질문만 1~2개 쓴다.
+"""
+
+
 def build_prompt(
     template: str,
     topic: str,
@@ -233,8 +270,10 @@ def build_prompt(
     blog_posts: list[dict[str, str]] | None = None,
     research: dict[str, Any] | None = None,
 ) -> str:
+    notes_mode, notes = classify_notes(notes)
     if notes and notes.strip():
-        notes_block = f"참고 메모:\n{notes.strip()}\n"
+        label = "참고 메모 (뼈대)" if notes_mode == "outline" else "참고 메모"
+        notes_block = f"{label}:\n{notes.strip()}\n"
     else:
         notes_block = ""
     # 템플릿에 {topic}/{notes_block}이 있으면 치환, 없으면 앞에 붙인다.
@@ -247,7 +286,11 @@ def build_prompt(
         prompt = header + "\n" + template
     if EMPHASIS_DESCRIPTION not in prompt:
         prompt += "\n" + EMPHASIS_DESCRIPTION + "\n"
-    prompt += research_block(research, has_notes=bool(notes_block))
+    if notes_mode == "outline":
+        prompt += "\n" + OUTLINE_RULES
+    prompt += research_block(
+        research, has_notes=bool(notes_block), outline=notes_mode == "outline"
+    )
     if blog_posts:
         lines = ["[함께 보면 좋은 글 후보 목록]"]
         for i, post in enumerate(blog_posts, 1):
@@ -287,6 +330,7 @@ Google 검색으로 아래 주제를 조사하고, 블로그 글에 쓸 사실�
 
 
 def build_research_prompt(topic: str, notes: str | None) -> str:
+    _, notes = classify_notes(notes)
     prompt = RESEARCH_INSTRUCTIONS + f"\n주제: {topic.strip()}\n"
     if notes and notes.strip():
         prompt += f"\n글쓴이 메모(글쓴이가 직접 겪거나 아는 내용):\n{notes.strip()}\n"
@@ -318,9 +362,22 @@ def research_topic(
     return {"summary": summary}
 
 
-def research_block(research: dict[str, Any] | None, *, has_notes: bool) -> str:
-    """초안 프롬프트에 붙일 자료조사 블록."""
+def research_block(
+    research: dict[str, Any] | None, *, has_notes: bool, outline: bool = False
+) -> str:
+    """초안 프롬프트에 붙일 자료조사 블록. 뼈대 메모면 확인용으로만 씁니다."""
     summary = str((research or {}).get("summary") or "").strip()
+    if outline:
+        if not summary:
+            return ""
+        return (
+            "\n[자료조사 결과 - 확인용]\n"
+            f"{summary}\n"
+            "[자료조사 결과 사용 규칙 - 뼈대 메모]\n"
+            "- 메모와 어긋나는지 확인하는 데만 쓴다. 여기서 새 사실을 가져와 덧붙이지 않는다.\n"
+            "- 메모와 크게 다르면 메모를 따르고, 그 문장 끝에 [확인 필요]를 붙인다.\n"
+            "- 출처 이름·URL은 본문에 쓰지 않는다.\n"
+        )
     if not summary:
         if has_notes:
             return (
@@ -1343,6 +1400,7 @@ def render_post(
     model_used: str | None = None,
     research: dict[str, Any] | None = None,
     version: int = 1,
+    notes_mode: str | None = None,
 ) -> str:
     """JSON 초안 + style.yaml → 붙여넣기용 일반 텍스트.
 
@@ -1455,6 +1513,8 @@ def render_post(
         header_parts.append(f"{MODEL_PREFIX} {model_name}")
     if version > 1:
         header_parts.append(f"{VERSION_PREFIX} {version}")
+    if notes_mode in NOTES_MODE_LABELS:
+        header_parts.append(f"{NOTES_PREFIX} {NOTES_MODE_LABELS[notes_mode]}")
     if research is not None:
         if research.get("summary"):
             header_parts.append(f"{RESEARCH_PREFIX} 웹 검색 반영")
@@ -1990,6 +2050,7 @@ def main(argv: list[str] | None = None) -> int:
                 changes_summary=changes_summary,
                 model_used=model_used,
                 version=version,
+                notes_mode=classify_notes(notes)[0],
             )
             html = render_post_html(draft, style)
         except Exception as exc:  # noqa: BLE001
@@ -2051,6 +2112,7 @@ def main(argv: list[str] | None = None) -> int:
                 style,
                 model_used=model_used,
                 research=(research or {}) if research_attempted else None,
+                notes_mode=classify_notes(notes)[0],
             )
             html = render_post_html(draft, style)
         except Exception as exc:  # noqa: BLE001
