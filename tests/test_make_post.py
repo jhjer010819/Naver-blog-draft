@@ -1627,3 +1627,33 @@ def test_angle_bracket_text_survives_as_soft_brackets():
     assert "〈방학 특강〉" in html and "<b>꼭</b>" in html
     src = "<우리 학교> 안내\n\n소제목\n\n꼭 <방학 특강> 확인"
     assert mp.format_differences(src, draft) == []
+
+
+def test_classify_notes_by_prefix_and_length():
+    assert mp.classify_notes(None) == (None, None)
+    assert mp.classify_notes("짧은 힌트 한 줄") == ("hint", "짧은 힌트 한 줄")
+    long_notes = "\n".join(f"{i}. 항목 내용" for i in range(1, 7))
+    assert mp.classify_notes(long_notes)[0] == "outline"
+    assert mp.classify_notes("가" * 300)[0] == "outline"
+    assert mp.classify_notes("뼈대: 짧지만 뼈대") == ("outline", "짧지만 뼈대")
+    assert mp.classify_notes("힌트：" + long_notes) == ("hint", long_notes)
+
+
+def test_outline_notes_add_outline_rules_and_check_only_research():
+    research = {"summary": "조사된 사실"}
+    outline = mp.build_prompt("규칙", "주제", "뼈대: 1. 가\n2. 나", research=research)
+    assert "[뼈대 메모 규칙" in outline
+    assert "확인용" in outline
+    assert "자료조사 결과에서 이 글의 핵심 질문에 필요한 정보를 채운다" not in outline
+    assert "뼈대:" not in outline.split("참고 메모 (뼈대):", 1)[1][:5]
+    hint = mp.build_prompt("규칙", "주제", "한 줄 힌트", research=research)
+    assert "[뼈대 메모 규칙" not in hint
+    assert "필요한 정보를 채운다" in hint
+
+
+def test_render_post_shows_notes_mode_in_header():
+    draft = {"title": "제목", "intro": "도입", "outro": "", "sections": [
+        {"heading": "소제목", "paragraphs": ["문단"], "bullets": []}]}
+    text = mp.render_post(draft, {}, notes_mode="outline")
+    assert "메모: 뼈대" in text.split("----------")[0]
+    assert "메모:" not in mp.render_post(draft, {}).split("----------")[0]
