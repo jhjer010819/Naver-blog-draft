@@ -1865,3 +1865,38 @@ def test_double_quotes_survive_to_text_and_html(default_style):
     draft = mp.normalize_draft({**SAMPLE_DRAFT, "intro": line})
     assert '"등본도 떼 가야 하나?" 하고 "바로" 물었어요' in mp.render_post(draft, default_style)
     assert "&quot;등본도 떼 가야 하나?&quot; 하고 <b>&quot;바로&quot;</b>" in mp.render_post_html(draft, default_style)
+
+
+REVIEW_ANSWER = """1. 카드는 안 들어갑니다. => 카드는 사진 옮길 때만 쓸 수 있어요. | 사진을 포기함 | 닌텐도 서포트
+- 글에 없는 문장 => 고친 문장 | 까닭 | 출처
+형식이 다른 줄
+충전이 안 됩니다. => 느리게 충전됩니다. | 고장으로 오해 | 서포트"""
+
+
+def test_review_keeps_only_agreed_and_rechecked():
+    text = "카드는 안 들어갑니다. 충전이 안 됩니다."
+    items = mp.parse_review(REVIEW_ANSWER, text=text)
+    assert [x["old"] for x in items] == ["카드는 안 들어갑니다.", "충전이 안 됩니다."]
+    assert items[0]["source"] == "닌텐도 서포트" and mp.parse_review("없음", text=text) == []
+    assert mp.agreed_review(items, items[:1]) == items[:1] and mp.agreed_review(items, []) == []
+    assert mp.recheck_review(items, "1 | 틀림 | 있음\n**2** | **맞음** | 확인") == items[1:]
+    assert mp.recheck_review(items, "모르겠음") == []
+
+
+def test_review_draft_asks_twice_then_rechecks(monkeypatch):
+    draft = mp.normalize_draft(SAMPLE_DRAFT)
+    old = mp.strip_inline_tags(draft["outro"]).splitlines()[0]
+    asked = []
+
+    def fake(prompt, **_):
+        asked.append(prompt)
+        return "1 | 맞음 | 확인" if prompt.startswith(mp.REVIEW_RECHECK_INSTRUCTIONS) else f"{old} => 바꾼 말 | 까닭 | 출처"
+
+    monkeypatch.setattr(mp, "_grounded_text", fake)
+    assert [x["new"] for x in mp.review_draft(draft, model="m", api_key="k")] == ["바꾼 말"] and len(asked) == 3
+    assert mp.left_review([{"old": old}, {"old": "없는 문장"}], draft) == [{"old": old}] and mp.left_review(None, draft) == []
+
+
+def test_review_failure_keeps_draft():
+    with patch.object(mp, "review_draft", side_effect=RuntimeError("boom")):
+        assert mp.review_draft_with_fallback(SAMPLE_DRAFT, models=["m"], api_key="k") == []

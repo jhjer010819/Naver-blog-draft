@@ -1483,6 +1483,114 @@ def check_names_with_fallback(
     return fixes
 
 
+REVIEW_INSTRUCTIONS = """너는 발행 직전 블로그 글의 검수 담당이다. 읽는 사람이 글대로 따라 했다가 손해를 보는 곳만 찾는다.
+
+[순서]
+1. 글에서 독자가 그대로 따라 하거나 믿고 결정할 문장을 고른다: 할 일·순서, 되는 것과 안 되는 것, 초기화되거나 지워지는 것, 돈·기한·자격.
+2. 그 문장마다 Google 검색으로 공식 안내(제조사·정부·기관)를 찾아 맞춰 본다.
+3. 공식 안내와 어긋나거나, 중요한 말이 빠져서 반대로 읽히는 문장만 적는다.
+
+[적지 않을 것]
+- 글쓴이가 직접 겪은 일, 의견, 추천, 말투, 띄어쓰기
+- 따라 해도 손해가 없는 작은 수치 차이, 공식 안내에서 찾지 못한 것
+- 이미 글 안에 바르게 적혀 있는 내용
+
+많아도 3개까지. 한 줄에 하나씩 이렇게만 쓴다:
+글에 있는 문장 그대로 => 고친 문장 | 따라 하면 생기는 문제 | 근거가 된 페이지 이름
+고친 문장은 원래 말투로 쓰고 필요한 것만 바꾼다. 없으면 "없음"이라고만 쓴다.
+
+[글]
+"""
+REVIEW_RECHECK_INSTRUCTIONS = """블로그 글을 검수한 사람이 아래처럼 고치자고 했다. 검수가 틀렸을 수도 있다. 하나씩 Google 검색으로 공식 안내를 직접 찾아 확인한다.
+- "그런 기능·메뉴가 없다", "안 된다"는 지적은 공식 안내에 정말 없는지 먼저 찾아본다. 있으면 틀린 지적이다.
+- 원래 문장이 공식 안내로도 맞으면 틀린 지적이다. 확인할 공식 안내를 못 찾아도 틀린 지적으로 본다.
+번호마다 한 줄씩 이렇게만 쓴다:
+번호 | 맞음 또는 틀림 | 까닭 한 줄
+
+"""
+_REVIEW_RE = re.compile(r"^[-*\s\d.]*(.+?)\s*=>\s*(.+?)\s*\|\s*(.+?)\s*\|\s*(\S.*)$")
+
+
+def _grounded_text(prompt: str, *, model: str, api_key: str) -> str:
+    """Google 검색을 붙여 물어본 답 글자."""
+    from google import genai
+    from google.genai import types
+
+    client = genai.Client(api_key=api_key)  # 변수로 잡아 두지 않으면 답이 오기 전에 연결이 닫힌다
+    response = client.models.generate_content(
+        model=model,
+        contents=prompt,
+        config=types.GenerateContentConfig(
+            tools=[types.Tool(google_search=types.GoogleSearch())],
+        ),
+    )
+    answer = (getattr(response, "text", None) or "").strip()
+    if not answer:
+        raise ValueError("검수 응답이 비어 있습니다.")
+    return answer
+
+
+def parse_review(answer: str, *, text: str) -> list[dict[str, str]]:
+    """검수 답에서 글에 실제로 있는 문장을 짚은 것만 고른다."""
+    found: list[dict[str, str]] = []
+    for line in answer.splitlines():
+        match = _REVIEW_RE.match(line.strip())
+        if not match:
+            continue
+        old, new, why, source = (part.strip(" \"`*") for part in match.groups())
+        if old and new and old != new and old in text:
+            found.append({"old": old, "new": new, "why": why, "source": source})
+    return found[:3]
+
+
+def agreed_review(first: list[dict[str, str]], second: list[dict[str, str]]) -> list[dict[str, str]]:
+    """두 번 검수해서 같은 문장을 두 번 다 짚은 것만 남긴다."""
+    return [a for a in first if any(a["old"] in b["old"] or b["old"] in a["old"] for b in second)]
+
+
+def recheck_review(items: list[dict[str, str]], answer: str) -> list[dict[str, str]]:
+    """다시 확인한 답에서 "맞음"이라고 한 것만 남긴다."""
+    right = set(re.findall(r"^[\s*-]*(\d+)[.\s*]*\|[\s*]*맞음", answer, re.M))
+    return [item for i, item in enumerate(items, 1) if str(i) in right]
+
+
+def review_draft(draft: dict[str, Any], *, model: str, api_key: str) -> list[dict[str, str]]:
+    """완성된 글을 두 번 검수하고, 겹친 지적만 한 번 더 확인해 남깁니다. 글은 고치지 않습니다."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    text = strip_inline_tags(draft_search_text(draft))
+    with ThreadPoolExecutor(2) as pool:
+        first, second = pool.map(
+            lambda _: parse_review(_grounded_text(REVIEW_INSTRUCTIONS + text, model=model, api_key=api_key), text=text),
+            range(2),
+        )
+    items = agreed_review(first, second)
+    if not items:
+        return []
+    listing = "\n".join(
+        f"{i}. 원래 문장: {x['old']}\n   고친 문장: {x['new']}\n   까닭: {x['why']} ({x['source']})" for i, x in enumerate(items, 1)
+    )
+    return recheck_review(items, _grounded_text(REVIEW_RECHECK_INSTRUCTIONS + listing, model=model, api_key=api_key))
+
+
+def review_draft_with_fallback(draft: dict[str, Any], *, models: list[str], api_key: str) -> list[dict[str, str]]:
+    """검수. 실패하면 경고만 남긴다."""
+    try:
+        items, _ = call_with_model_fallback(
+            "검수", models, lambda model: review_draft(draft, model=model, api_key=api_key)
+        )
+    except Exception as exc:  # noqa: BLE001 — 검수는 실패해도 초안은 나온다
+        print(f"경고: 검수에 실패해 건너뜁니다: {exc}", file=sys.stderr)
+        return []
+    return items
+
+
+def left_review(items: Any, draft: dict[str, Any]) -> list[dict[str, str]]:
+    """수정한 뒤에도 글에 그대로 남아 있는 지적."""
+    text = strip_inline_tags(draft_search_text(draft))
+    return [x for x in items if isinstance(x, dict) and str(x.get("old") or "\0") in text] if isinstance(items, list) else []
+
+
 def revise_draft_with_retry(
     request: str,
     latest: dict[str, Any],
@@ -1990,6 +2098,7 @@ def save_latest(
     model_used: str | None = None,
     research: dict[str, Any] | None = None,
     name_fixes: list[dict[str, str]] | None = None,
+    review: list[dict[str, str]] | None = None,
 ) -> Path:
     """가장 최근 글 JSON을 drafts/latest.json에 저장합니다."""
     payload: dict[str, Any] = {
@@ -2008,6 +2117,8 @@ def save_latest(
         payload["research"] = research
     if name_fixes:
         payload["name_fixes"] = name_fixes
+    if review:
+        payload["review"] = review
     body = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
     path = latest_json_path(out_dir)
     path.write_text(body, encoding="utf-8")
@@ -2209,6 +2320,7 @@ def main(argv: list[str] | None = None) -> int:
     target_path: Path | None = None  # 수정본이 덮어쓸 파일
     replaced_path: Path | None = None  # 같은 주제 새 글이 대체할 파일
     name_fixes: list[dict[str, str]] = []  # 공식 이름으로 바꾼 것
+    review: list[dict[str, str]] = []  # 고치면 좋은 곳. 글은 그대로 두고 뷰어에 보여 준다
 
     try:
         config = load_yaml(args.config)
@@ -2384,6 +2496,14 @@ def main(argv: list[str] | None = None) -> int:
             print(f"오류: {exc}", file=sys.stderr)
             return 1
 
+    if args.revise is not None:
+        review = left_review(latest.get("review"), draft)
+    else:
+        print("검수 중 (Google 검색)...", file=sys.stderr)
+        review = review_draft_with_fallback(draft, models=models, api_key=api_key)
+        for item in review:
+            print(f"고치면 좋은 곳: {item['old']} => {item['new']} ({item['source']})", file=sys.stderr)
+
     try:
         out_dir.mkdir(parents=True, exist_ok=True)
         if target_path is not None:
@@ -2410,6 +2530,7 @@ def main(argv: list[str] | None = None) -> int:
             model_used=model_used,
             research=research,
             name_fixes=name_fixes,
+            review=review,
         )
     except OSError as exc:
         print(f"오류: 결과 파일을 저장할 수 없습니다: {exc}", file=sys.stderr)
