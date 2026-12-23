@@ -12,6 +12,7 @@ import json
 import os
 import re
 import sys
+import unicodedata
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
@@ -348,6 +349,7 @@ Google 검색으로 아래 주제를 조사하고, 블로그 글에 쓸 사실�
 - 메모가 있으면 메모 내용이 맞는지 확인하고, 메모에 빠진 정보를 찾아 채운다.
 - 지역·학교·기관마다 다른 내용은 "기관마다 다름"이라고 밝히고 공통 기준과 확인할 곳을 적는다.
 - 가능하면 정부·교육청·공공기관 등 공식 출처를 우선한다. 최신 연도 기준으로 정리한다.
+- 제품·게임 모드·메뉴·제도·서류 이름은 한국 공식 페이지(한국닌텐도, 정부24 등)에 적힌 한국어 이름 그대로 적는다. 외국어 이름을 직접 번역하거나 소리 나는 대로 옮기지 않는다. 공식 한국어 이름을 못 찾으면 이름 대신 무엇을 하는 것인지 풀어서 적는다.
 
 [출력 형식 - 일반 텍스트]
 - 주제별 소제목 한 줄, 그 아래 한 줄에 사실 하나씩 짧게.
@@ -538,6 +540,10 @@ def fetch_blog_posts(*, limit: int = BLOG_POST_LIMIT) -> list[dict[str, str]]:
     return fetch_blog_posts_rss(limit=min(limit, 50))
 
 
+def _title_key(title: Any) -> str:
+    return re.sub(r"\s+", "", unicodedata.normalize("NFC", str(title or "")))
+
+
 def normalize_related_posts(
     raw: Any,
     allowed: list[dict[str, str]] | None,
@@ -563,8 +569,14 @@ def normalize_related_posts(
     if not allowed:
         return []
 
+    # 모델이 제목은 맞게 고르고 주소만 다른 글 것을 붙일 때가 있어, 제목이 목록과 같으면 목록 주소를 쓴다
+    url_by_title = {_title_key(p.get("title")): p["url"] for p in allowed}
     allowed_urls = {p["url"] for p in allowed}
-    filtered = [p for p in parsed if p["url"] in allowed_urls]
+    filtered: list[dict[str, str]] = []
+    for post in parsed:
+        url = url_by_title.get(_title_key(post["title"]), post["url"])
+        if url in allowed_urls and all(url != kept["url"] for kept in filtered):
+            filtered.append({**post, "url": url})
     return filtered[:2]
 
 
@@ -1308,6 +1320,130 @@ def research_with_fallback(
     return research
 
 
+NAME_CHECK_INSTRUCTIONS = """너는 발행 직전 블로그 글의 이름 확인 담당이다. Google 검색으로 한국 공식 페이지(제조사·판매사 한국 사이트, 정부, 기관)를 찾아 아래 글과 대조한다.
+먼저 이 글 주제의 한국 공식 페이지를 찾고, 그 페이지에 적힌 이름과 글에 적힌 이름을 하나씩 맞춰 본다.
+
+[볼 것]
+- 제품·게임 모드·기능·메뉴·제도·서류의 한국어 정식 이름
+[보지 않을 것]
+- 띄어쓰기만 다르거나 흔히 줄여 부르는 말, 말투, 수치, 추천 이유
+
+공식 페이지에 다른 이름으로 적힌 것만 쓴다. 추측이면 쓰지 않는다. 한 줄에 하나씩 이렇게만 쓴다:
+글에 있는 이름 => 공식 이름 | 근거가 된 페이지 이름
+이름만 쓰고 앞뒤 문장은 붙이지 않는다. 틀린 것이 없으면 "없음"이라고만 쓴다.
+
+[글]
+"""
+MAX_NAME_CHARS = 30
+_NAME_FIX_RE = re.compile(r"^[-*\s]*(.+?)\s*=>\s*(.+?)\s*\|\s*(\S.*)$")
+# 받침에 따라 바뀌는 조사 (받침 있을 때, 없을 때)
+_PARTICLES = (("으로", "로"), ("이나", "나"), ("이랑", "랑"), ("이라", "라"), ("은", "는"), ("이", "가"), ("을", "를"), ("과", "와"))
+
+
+def parse_name_fixes(answer: str, *, text: str, notes: str | None) -> list[dict[str, str]]:
+    """대조 답에서 바꿔도 되는 이름만 고른다. 글쓴이가 메모에 쓴 말과 숫자가 달라지는 것은 두지 않는다."""
+    fixes: list[dict[str, str]] = []
+    own_words = _title_key(notes)
+    for line in answer.splitlines():
+        match = _NAME_FIX_RE.match(line)
+        if not match:
+            continue
+        old, right, source = (part.strip(" \"'`*「」『』") for part in match.groups())
+        if not old or not right or max(len(old), len(right)) > MAX_NAME_CHARS:
+            continue
+        if _title_key(old) == _title_key(right) or old not in text:
+            continue
+        if re.findall(r"\d+", old) != re.findall(r"\d+", right) or _title_key(old) in own_words:
+            continue
+        if all(old != fix["old"] for fix in fixes):
+            fixes.append({"old": old, "new": right, "source": source})
+    return fixes
+
+
+def _final_consonant(word: str) -> int | None:
+    """마지막 글자의 받침 번호 (없으면 0, 한글이 아니면 None)."""
+    code = ord(word[-1]) - 0xAC00
+    return code % 28 if 0 <= code < 11172 else None
+
+
+def _fit_particle(name: str, particle: str) -> str:
+    final = _final_consonant(name)
+    for closed, opened in _PARTICLES:
+        if particle in (closed, opened) and final is not None:
+            if closed == "으로" and final == 8:  # ㄹ 받침 + 로
+                return opened
+            return closed if final else opened
+    return particle
+
+
+def apply_name_fixes(draft: dict[str, Any], fixes: list[dict[str, str]]) -> dict[str, Any]:
+    """초안 글자 전체에서 이름을 바꾸고 뒤따르는 조사를 맞춘다. 링크 글은 그대로 둔다."""
+    if not fixes:
+        return draft
+    by_old = {fix["old"]: fix["new"] for fix in fixes}
+    # 이미 맞는 이름이 함께 걸리면 그대로 두려고 새 이름도 패턴에 넣는다
+    names = sorted({*by_old, *by_old.values()}, key=len, reverse=True)
+    particles = "|".join(p for pair in _PARTICLES for p in pair)
+    pattern = re.compile(
+        "(" + "|".join(map(re.escape, names)) + r")((?:</?[^<>]+>)*)(?:(" + particles + r")(?![가-힣]))?"
+    )
+
+    def swap(match: re.Match[str]) -> str:
+        name, tags, particle = match.group(1), match.group(2), match.group(3) or ""
+        if name not in by_old:
+            return match.group(0)
+        return by_old[name] + tags + (_fit_particle(by_old[name], particle) if particle else "")
+
+    def walk(value: Any) -> Any:
+        if isinstance(value, str):
+            return pattern.sub(swap, value)
+        if isinstance(value, list):
+            return [walk(v) for v in value]
+        if isinstance(value, dict):
+            return {k: walk(v) for k, v in value.items()}
+        return value
+
+    return {k: v if k in ("related_posts", "category") else walk(v) for k, v in draft.items()}
+
+
+def check_names(
+    draft: dict[str, Any], notes: str | None, *, model: str, api_key: str
+) -> list[dict[str, str]]:
+    """완성된 초안의 이름을 Google 검색으로 공식 페이지와 대조해 바꿀 것을 반환합니다."""
+    from google import genai
+    from google.genai import types
+
+    text = draft_search_text(draft)
+    client = genai.Client(api_key=api_key)
+    response = client.models.generate_content(
+        model=model,
+        contents=NAME_CHECK_INSTRUCTIONS + strip_inline_tags(text),
+        config=types.GenerateContentConfig(
+            tools=[types.Tool(google_search=types.GoogleSearch())],
+        ),
+    )
+    answer = (getattr(response, "text", None) or "").strip()
+    if not answer:
+        raise ValueError("이름 대조 응답이 비어 있습니다.")
+    return parse_name_fixes(answer, text=strip_inline_tags(text), notes=notes)
+
+
+def check_names_with_fallback(
+    draft: dict[str, Any], notes: str | None, *, models: list[str], api_key: str
+) -> list[dict[str, str]]:
+    """이름 대조. 실패하면 경고만 남기고 초안은 그대로 둔다."""
+    try:
+        fixes, _ = call_with_model_fallback(
+            "이름 대조",
+            models,
+            lambda model: check_names(draft, notes, model=model, api_key=api_key),
+        )
+    except Exception as exc:  # noqa: BLE001 — 대조는 실패해도 진행
+        print(f"경고: 이름 대조에 실패해 초안을 그대로 둡니다: {exc}", file=sys.stderr)
+        return []
+    return fixes
+
+
 def revise_draft_with_retry(
     request: str,
     latest: dict[str, Any],
@@ -1814,6 +1950,7 @@ def save_latest(
     changes_summary: str | None = None,
     model_used: str | None = None,
     research: dict[str, Any] | None = None,
+    name_fixes: list[dict[str, str]] | None = None,
 ) -> Path:
     """가장 최근 글 JSON을 drafts/latest.json에 저장합니다."""
     payload: dict[str, Any] = {
@@ -1830,6 +1967,8 @@ def save_latest(
         payload["model"] = model_used
     if research:
         payload["research"] = research
+    if name_fixes:
+        payload["name_fixes"] = name_fixes
     body = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
     path = latest_json_path(out_dir)
     path.write_text(body, encoding="utf-8")
@@ -2030,6 +2169,7 @@ def main(argv: list[str] | None = None) -> int:
     version = 1
     target_path: Path | None = None  # 수정본이 덮어쓸 파일
     replaced_path: Path | None = None  # 같은 주제 새 글이 대체할 파일
+    name_fixes: list[dict[str, str]] = []  # 공식 이름으로 바꾼 것
 
     try:
         config = load_yaml(args.config)
@@ -2185,6 +2325,14 @@ def main(argv: list[str] | None = None) -> int:
                 blog_posts=blog_posts,
                 research=research,
             )
+            if research:  # 검색이 되는 때만 대조한다
+                print("이름 대조 중 (Google 검색)...", file=sys.stderr)
+                name_fixes = check_names_with_fallback(
+                    draft, notes, models=models, api_key=api_key
+                )
+                draft = apply_name_fixes(draft, name_fixes)
+                for fix in name_fixes:
+                    print(f"이름 고침: {fix['old']} -> {fix['new']}", file=sys.stderr)
             text = render_post(
                 draft,
                 style,
@@ -2222,6 +2370,7 @@ def main(argv: list[str] | None = None) -> int:
             changes_summary=changes_summary,
             model_used=model_used,
             research=research,
+            name_fixes=name_fixes,
         )
     except OSError as exc:
         print(f"오류: 결과 파일을 저장할 수 없습니다: {exc}", file=sys.stderr)

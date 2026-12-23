@@ -1023,6 +1023,24 @@ def test_normalize_related_posts_filters_unknown_urls():
     assert got[1]["lead"] == "소개B"
 
 
+def test_normalize_related_posts_fixes_url_by_title_and_drops_repeats():
+    allowed = [
+        {"title": "2인용 게임 추천", "url": "https://blog.naver.com/a/1"},
+        {"title": "3인 협동게임 추천", "url": "https://blog.naver.com/a/2"},
+    ]
+    raw = [
+        {"title": "2인용 게임 추천", "url": "https://blog.naver.com/a/1", "lead": "둘이"},
+        {"title": "3인 협동게임  추천", "url": "https://blog.naver.com/a/1", "lead": "셋이"},
+    ]
+    got = mp.normalize_related_posts(raw, allowed)
+    assert [(p["url"], p["lead"]) for p in got] == [
+        ("https://blog.naver.com/a/1", "둘이"),
+        ("https://blog.naver.com/a/2", "셋이"),
+    ]
+    raw[1]["title"] = "목록에 없는 제목"
+    assert [p["lead"] for p in mp.normalize_related_posts(raw, allowed)] == ["둘이"]
+
+
 def test_normalize_related_posts_empty_allowed_clears():
     assert mp.normalize_related_posts(SAMPLE_RELATED, []) == []
 
@@ -1749,3 +1767,67 @@ def test_bullet_marks_removed_and_numbered_lines_become_subheads():
 def test_fully_numbered_list_stays_ordered():
     html = mp.render_post_html(_with_bullets(["1. 하나", "2. 둘"]), {})
     assert "<ol>" in html and "<b>1. 하나" not in html
+
+
+NAME_ANSWER = """리듬 키친 => 리듬 쿠킹 | 한국닌텐도
+- 키노피오 팩토리 => 키노피오 공장 | 한국닌텐도
+쿠파슬론 => 쿠파 애슬론 | 한국닌텐도
+비행 학교 => 펄럭펄럭 어드벤처 | 한국닌텐도
+잼버리 티비 => 잼버리 TV |
+없는 이름 => 다른 이름 | 어딘가
+조이콘 2 => 조이콘 3 | 어딘가
+미니게임항구 => 미니게임 항구 | 한국닌텐도"""
+
+
+def test_parse_name_fixes_keeps_only_safe_ones():
+    text = "리듬 키친 키노피오 팩토리 쿠파슬론 비행 학교 잼버리 티비 조이콘 2 미니게임항구"
+    fixes = mp.parse_name_fixes(NAME_ANSWER, text=text, notes="비행학교는 둘이 했음")
+    assert [(f["old"], f["new"]) for f in fixes] == [
+        ("리듬 키친", "리듬 쿠킹"),
+        ("키노피오 팩토리", "키노피오 공장"),
+        ("쿠파슬론", "쿠파 애슬론"),
+    ]
+    assert mp.parse_name_fixes("없음", text=text, notes=None) == []
+
+
+def test_apply_name_fixes_fits_particles_and_leaves_links():
+    fixes = [
+        {"old": "팩토리", "new": "키노피오 공장"},
+        {"old": "키친", "new": "쿠키"},
+        {"old": "교실", "new": "교실 툴"},
+    ]
+    draft = {
+        **SAMPLE_DRAFT,
+        "title": "팩토리와 키친",
+        "intro": "<b>팩토리</b>를 하고 팩토리는 쉽고 팩토리로 간다. 키친은 키친이나 팩토리가족. 키노피오 공장은 그대로. 교실로",
+        "related_posts": [{"title": "팩토리", "url": "u", "lead": "팩토리"}],
+    }
+    got = mp.apply_name_fixes(draft, fixes)
+    assert got["title"] == "키노피오 공장과 쿠키"
+    assert got["intro"] == (
+        "<b>키노피오 공장</b>을 하고 키노피오 공장은 쉽고 키노피오 공장으로 간다. "
+        "쿠키는 쿠키나 키노피오 공장가족. 키노피오 공장은 그대로. 교실 툴로"
+    )
+    assert got["related_posts"] == draft["related_posts"]
+    assert mp.apply_name_fixes(draft, []) is draft
+
+
+def test_check_names_failure_keeps_draft(capsys):
+    with patch.object(mp, "check_names", side_effect=RuntimeError("boom")):
+        assert mp.check_names_with_fallback(SAMPLE_DRAFT, None, models=["m"], api_key="k") == []
+    assert "이름 대조에 실패" in capsys.readouterr().err
+
+
+def test_main_applies_name_fixes_only_with_research(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    monkeypatch.setattr(mp, "fetch_blog_posts", lambda *a, **k: [])
+    monkeypatch.setattr(mp, "generate_draft_with_retry", lambda *a, **k: (mp.normalize_draft(SAMPLE_DRAFT), "m"))
+    fix = {"old": "브런치", "new": "아침 상", "source": "s"}
+    calls = []
+    monkeypatch.setattr(mp, "check_names_with_fallback", lambda *a, **k: calls.append(1) or [fix])
+    assert mp.main(["브런치", "--out-dir", str(tmp_path / "a")]) == 0
+    assert calls == []
+    monkeypatch.setattr(mp, "research_with_fallback", lambda *a, **k: dict(SAMPLE_RESEARCH))
+    assert mp.main(["브런치", "--out-dir", str(tmp_path / "b")]) == 0
+    saved = json.loads((tmp_path / "b" / "latest.json").read_text(encoding="utf-8"))
+    assert saved["name_fixes"] == [fix] and "아침 상" in saved["draft"]["title"]
