@@ -883,6 +883,14 @@ def soften_angle_brackets(text: str) -> str:
     return _ANGLE_TEXT_RE.sub(r"〈\1〉", text)
 
 
+_BULLET_MARK_RE = re.compile(r"^((?:<[^<>]+>)*)\s*(?:[-•*·▪▶►]\ufe0e?\s+|•\s*)+")
+
+
+def strip_bullet_mark(item: str) -> str:
+    """목록 항목 맨 앞의 점(•, -, · 등)을 뗍니다. 점은 HTML 목록이 붙이므로 남기면 두 번 찍힙니다."""
+    return _BULLET_MARK_RE.sub(r"\1", item.strip())
+
+
 def normalize_draft(
     data: Any,
     *,
@@ -921,8 +929,9 @@ def normalize_draft(
                     for p in paragraphs if str(p).strip()
                 ],
                 "bullets": [
-                    soften_angle_brackets(str(b).strip())
-                    for b in bullets if str(b).strip()
+                    text
+                    for b in bullets
+                    if (text := strip_bullet_mark(soften_angle_brackets(str(b))))
                 ],
             }
         )
@@ -1577,6 +1586,9 @@ def render_post(
     return header + body
 
 
+_NUMBERED_LINE_RE = re.compile(r"^(?:<[^<>]+>)*\d{1,2}[.)]\s")
+
+
 def render_post_html(draft: dict[str, Any], style: dict[str, Any]) -> str:
     """네이버 PC 에디터 붙여넣기용 HTML 조각 (html/body 없음).
 
@@ -1606,6 +1618,26 @@ def render_post_html(draft: dict[str, Any], style: dict[str, Any]) -> str:
         chunks.append(
             f'<p><span style="font-size:24px;"><b>{html_inline(text)}</b></span></p>'
         )
+
+    def add_bullets(items: list[str]) -> None:
+        """번호 줄과 일반 항목이 섞여 있으면 번호 줄을 작은 제목으로 빼고 그 아래만 목록으로 만든다."""
+        numbered = [bool(_NUMBERED_LINE_RE.match(item)) for item in items]
+        if all(numbered) or not any(numbered):
+            add_list(items)
+            return
+        group: list[str] = []
+        for i, item in enumerate(items):
+            if not numbered[i]:
+                group.append(item)
+                continue
+            if group:
+                add_list(group)
+                group = []
+            if i > 0:
+                add_blank(1)
+            add_paragraph(f"<b>{strip_inline_tags(item)}</b>")
+        if group:
+            add_list(group)
 
     def add_list(items: list[str]) -> None:
         ordered = _is_ordered_list(items)
@@ -1649,7 +1681,7 @@ def render_post_html(draft: dict[str, Any], style: dict[str, Any]) -> str:
         if bullets:
             if para_texts:
                 add_blank(1)
-            add_list(bullets)
+            add_bullets(bullets)
 
         if image_enabled:
             add_blank(1)

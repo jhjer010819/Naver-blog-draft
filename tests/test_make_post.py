@@ -1713,3 +1713,39 @@ def test_titles_only_revise_keeps_fact_checks():
             titles_only=True, blog_posts=[],
         )
     assert draft["fact_checks"] == ["가격: 1 / 2"]
+
+
+# ---------------------------------------------------------------------------
+# 목록 점이 두 번 찍히지 않는다 (2026-12-22 스위치2 초기불량 글)
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("raw, want", [
+    ("• 본체 기스", "본체 기스"),
+    ("•본체 기스", "본체 기스"),
+    ("- 본체 기스", "본체 기스"),
+    ("• • 본체 기스", "본체 기스"),
+    ("<b>• 스틱 쏠림</b>: 설명", "<b>스틱 쏠림</b>: 설명"),
+    ("-5도까지 견딤", "-5도까지 견딤"),
+    ("1. 외관 확인", "1. 외관 확인"),
+    ("👉 링크", "👉 링크"),
+])
+def test_strip_bullet_mark(raw, want):
+    assert mp.strip_bullet_mark(raw) == want
+
+
+def _with_bullets(bullets):
+    section = {"heading": "제목", "paragraphs": [], "bullets": bullets}
+    return mp.normalize_draft({**SAMPLE_DRAFT, "sections": [section]})
+
+
+def test_bullet_marks_removed_and_numbered_lines_become_subheads():
+    draft = _with_bullets(["1. 외관 확인", "• 기스", "• 포트", "2. 불량 점검", "• 스틱 쏠림: 설명", "•"])
+    html = mp.render_post_html(draft, {})
+    assert "•" not in html and "•" not in mp.render_post(draft, {}).split("----------")[1]
+    assert "<p><b>1. 외관 확인</b></p><ul><li>기스</li><li>포트</li></ul>" in html.replace("\n", "")
+    assert "<p><b>2. 불량 점검</b></p><ul><li><b>스틱 쏠림</b>: 설명</li></ul>" in html.replace("\n", "")
+
+
+def test_fully_numbered_list_stays_ordered():
+    html = mp.render_post_html(_with_bullets(["1. 하나", "2. 둘"]), {})
+    assert "<ol>" in html and "<b>1. 하나" not in html
