@@ -1657,3 +1657,59 @@ def test_render_post_shows_notes_mode_in_header():
     text = mp.render_post(draft, {}, notes_mode="outline")
     assert "메모: 뼈대" in text.split("----------")[0]
     assert "메모:" not in mp.render_post(draft, {}).split("----------")[0]
+
+
+# ---------------------------------------------------------------------------
+# 확인 안 된 사실: 본문에 표시하지 않고, 중요한 값이 어긋날 때만 맨 위에 알린다
+# ---------------------------------------------------------------------------
+
+def test_prompts_never_ask_for_confirm_tag():
+    voice = (mp.ROOT / "style_voice.txt").read_text(encoding="utf-8")
+    assert "[확인 필요]를 붙인다" not in voice
+    for notes in (None, "짧은 메모", "뼈대: 가격 10,250원"):
+        for research in (None, SAMPLE_RESEARCH, {}):
+            prompt = mp.build_prompt("주제: {topic}\n{notes_block}", "주제", notes, research=research)
+            assert "[확인 필요]를 붙인다" not in prompt
+            assert "범용 문구로 바꾸거나 뺀다" in prompt
+            assert "직접 겪거나 재거나 산 것" in prompt
+            assert ("fact_checks에는" in prompt) == bool(research)
+
+
+def test_research_prompt_lists_unconfirmed_memo_facts():
+    assert "[메모에서 확인 못 한 것]" in mp.build_research_prompt("주제", "메모")
+
+
+def test_fact_checks_go_above_body_only(default_style):
+    check = "할인 마감일: 메모 1/8 / 자료조사 1/5"
+    draft = mp.normalize_draft({**SAMPLE_DRAFT, "fact_checks": [check, " ", "b", "c", "d"]})
+    assert draft["fact_checks"] == [check, "b", "c"]
+    head, body = mp.render_post(draft, default_style).split("----------", 1)
+    assert f"확인할 것: {check}" in head
+    assert "할인 마감일" not in body
+    assert "할인 마감일" not in mp.render_post_html(draft, default_style)
+
+
+def test_no_fact_checks_means_no_line(default_style):
+    draft = mp.normalize_draft(SAMPLE_DRAFT)
+    assert draft["fact_checks"] == []
+    assert "확인할 것" not in mp.render_post(draft, default_style)
+
+
+def test_fact_checks_need_research_and_skip_format_mode():
+    raw = {**SAMPLE_DRAFT, "fact_checks": ["가격: 1 / 2"]}
+    with patch.object(mp, "_generate_json", return_value=raw):
+        common = {"model": "m", "prompt_template": "t", "api_key": "k"}
+        assert mp.generate_draft("주제", "메모", **common)["fact_checks"] == []
+        assert mp.generate_draft("주제", "메모", research=SAMPLE_RESEARCH, **common)["fact_checks"] == ["가격: 1 / 2"]
+        assert mp.format_draft("글", model="m", api_key="k")["fact_checks"] == []
+
+
+def test_titles_only_revise_keeps_fact_checks():
+    latest = {"topic": "주제", "notes": None, "draft": {**SAMPLE_DRAFT, "fact_checks": ["가격: 1 / 2"]}}
+    answer = {"title": "새 제목", "title_candidates": ["가", "나", "다"], "changes_summary": "제목"}
+    with patch.object(mp, "_generate_json", return_value=answer):
+        draft, _ = mp.revise_draft(
+            "제목 바꿔", latest, model="m", prompt_template="t", api_key="k",
+            titles_only=True, blog_posts=[],
+        )
+    assert draft["fact_checks"] == ["가격: 1 / 2"]

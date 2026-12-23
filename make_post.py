@@ -127,6 +127,16 @@ POST_SCHEMA: dict[str, Any] = {
             "minItems": 0,
             "maxItems": 2,
         },
+        "fact_checks": {
+            "type": "ARRAY",
+            "description": (
+                "메모와 자료조사가 서로 다른 가격·마감일·신청 자격·서류·건강 정보만. "
+                "한 줄에 하나씩 '무엇: 메모 값 / 자료조사 값'. 없으면 빈 배열."
+            ),
+            "items": {"type": "STRING"},
+            "minItems": 0,
+            "maxItems": 3,
+        },
     },
 }
 
@@ -167,6 +177,8 @@ LATEST_JSON_NAME = "latest.json"
 CHANGES_PREFIX = "바뀐 곳:"
 VERSION_PREFIX = "버전:"
 RESEARCH_PREFIX = "자료조사:"
+FACT_CHECKS_PREFIX = "확인할 것:"
+MAX_FACT_CHECKS = 3
 
 
 # ---------------------------------------------------------------------------
@@ -262,6 +274,22 @@ OUTLINE_RULES = """[뼈대 메모 규칙 - 위 [정보 채우기]보다 우선�
 - Q&A는 메모에 있는 질문을 쓴다. 메모에 Q&A가 없으면 메모 내용만으로 답할 수 있는 질문만 1~2개 쓴다.
 """
 
+# 글쓴이에게 확인을 떠넘기지 않는다: 자잘한 건 범용 문구로 넘기고, 틀리면 독자가 손해 보는 것만 알린다
+FACT_RULES = """[확인 안 된 사실 처리 규칙 - 메모 규칙보다 우선한다]
+- 본문에 [확인 필요] 같은 표시를 쓰지 않는다. 글쓴이에게 묻는 문장도 쓰지 않는다.
+- 확실하지 않은 날짜·세부 수치·이름은 범용 문구로 바꾸거나 뺀다. 항목 자체는 남기고 그 값만 뺀다.
+- 메모에 있는 아래 내용은 바꾸거나 빼지 않고 메모대로 쓴다.
+  - 글쓴이가 직접 겪거나 재거나 산 것 (경험, 측정값, 아이 이야기)
+  - 가격·할인율, 마감일·신청 기간, 신청 자격과 서류, 건강 정보
+- 메모에 없고 확실하지도 않은 가격·마감일·신청 자격·서류·건강 정보는 쓰지 말고, 공식 안내에서 확인하라고 한 번만 쓴다.
+"""
+
+RESEARCH_FACT_RULES = (
+    "- (불확실)로 표시됐거나 [메모에서 확인 못 한 것]에 있는 날짜·세부 수치·이름은 확실하지 않은 것으로 본다.\n"
+    "- fact_checks에는 가격·마감일·신청 자격·서류·건강 정보 가운데 메모와 자료조사의 값이 서로 다른 것만 넣는다. "
+    "본문은 메모대로 쓴다. 표기나 단위만 다르거나 자료조사에 없는 것은 넣지 않는다. 없으면 빈 배열로 둔다.\n"
+)
+
 
 def build_prompt(
     template: str,
@@ -288,6 +316,7 @@ def build_prompt(
         prompt += "\n" + EMPHASIS_DESCRIPTION + "\n"
     if notes_mode == "outline":
         prompt += "\n" + OUTLINE_RULES
+    prompt += "\n" + FACT_RULES
     prompt += research_block(
         research, has_notes=bool(notes_block), outline=notes_mode == "outline"
     )
@@ -325,6 +354,7 @@ Google 검색으로 아래 주제를 조사하고, 블로그 글에 쓸 사실�
 - 숫자·날짜·금액·서류 이름은 구체적으로.
 - 출처끼리 다르거나 확실하지 않은 내용은 줄 끝에 (불확실)을 붙인다.
 - 메모와 다른 내용이 있으면 마지막에 "[메모와 다른 점]" 소제목으로 따로 적는다.
+- 메모에 있는 날짜·수치·이름 가운데 검색으로 확인하지 못한 것은 "[메모에서 확인 못 한 것]" 소제목으로 따로 적는다. 글쓴이가 직접 겪거나 잰 것은 넣지 않는다.
 - 블로그 문체로 쓰지 말고 사실만. 의견·경험담은 쓰지 않는다.
 """
 
@@ -375,14 +405,14 @@ def research_block(
             f"{summary}\n"
             "[자료조사 결과 사용 규칙 - 뼈대 메모]\n"
             "- 메모와 어긋나는지 확인하는 데만 쓴다. 여기서 새 사실을 가져와 덧붙이지 않는다.\n"
-            "- 메모와 크게 다르면 메모를 따르고, 그 문장 끝에 [확인 필요]를 붙인다.\n"
-            "- 출처 이름·URL은 본문에 쓰지 않는다.\n"
+            + RESEARCH_FACT_RULES
+            + "- 출처 이름·URL은 본문에 쓰지 않는다.\n"
         )
     if not summary:
         if has_notes:
             return (
                 "\n자료조사 결과가 없다. 메모에 없는 정보는 일반적으로 알려진 사실만 "
-                "짧게 보충하고, 확실하지 않으면 [확인 필요]를 붙인다.\n"
+                "짧게 보충하고, 확실하지 않으면 쓰지 않는다.\n"
             )
         return ""
     return (
@@ -392,9 +422,9 @@ def research_block(
         "- 메모는 글쓴이의 경험과 현장 정보다. 메모 내용은 빠짐없이 살리고, 경험은 메모에 있는 것만 쓴다.\n"
         "- 메모만 옮겨 적지 않는다. 자료조사 결과에서 이 글의 핵심 질문에 필요한 정보를 채운다. "
         "핵심이 아닌 곁가지 정보(규정, 절차, 주의사항 등)는 1~2문장만 쓴다.\n"
-        "- 메모와 자료조사가 다르면 메모를 따르되, 차이가 크면 해당 문장 끝에 [확인 필요]를 붙인다.\n"
-        "- (불확실)로 표시된 내용은 단정하지 말고 [확인 필요]를 붙인다.\n"
-        "- 출처 이름·URL은 본문에 쓰지 않는다.\n"
+        "- 메모와 자료조사가 다르면 메모를 따른다.\n"
+        + RESEARCH_FACT_RULES
+        + "- 출처 이름·URL은 본문에 쓰지 않는다.\n"
     )
 
 
@@ -713,6 +743,8 @@ def build_revise_prompt(
         "아래 초안 JSON을 수정 요청에 맞게 고친다.\n"
         "- 요청한 부분만 바꾸고 나머지는 그대로 유지한다.\n"
         "- 따옴표로 지정된 문장이 있으면 본문에서 해당 부분을 찾아 우선 수정한다.\n"
+        "- 수정 요청에 적힌 사실은 글쓴이가 확인한 것이다. 그대로 쓰고 fact_checks에서도 뺀다.\n"
+        "- 원본의 fact_checks는 요청으로 해결된 것만 빼고 그대로 둔다.\n"
         f"지정 문장:\n{quoted_block}\n"
         f"수정 요청: {request.strip()}\n"
         f"원본 JSON:\n{draft_json}\n\n"
@@ -777,7 +809,10 @@ def generate_draft(
     data = _generate_json(
         prompt, model=model, api_key=api_key, schema=POST_SCHEMA
     )
-    return normalize_draft(data, allowed_related=posts)
+    draft = normalize_draft(data, allowed_related=posts)
+    if not (research or {}).get("summary"):
+        draft["fact_checks"] = []  # 견줄 자료조사가 없으면 알릴 것도 없다
+    return draft
 
 
 def revise_draft(
@@ -913,6 +948,11 @@ def normalize_draft(
         data.get("related_posts"), allowed_related
     )
 
+    raw_checks = data.get("fact_checks")
+    if not isinstance(raw_checks, list):
+        raw_checks = []
+    fact_checks = [" ".join(str(c).split()) for c in raw_checks if str(c).strip()]
+
     return {
         "title": title,
         "title_candidates": title_candidates,
@@ -921,6 +961,7 @@ def normalize_draft(
         "sections": normalized_sections,
         "outro": soften_angle_brackets(data["outro"].strip()),
         "related_posts": related_posts,
+        "fact_checks": fact_checks[:MAX_FACT_CHECKS],
     }
 
 
@@ -1045,7 +1086,9 @@ def format_draft(
     posts = blog_posts if blog_posts is not None else []
     prompt = build_format_prompt(text, title_hint=title_hint, blog_posts=posts)
     data = _generate_json(prompt, model=model, api_key=api_key, schema=POST_SCHEMA)
-    return normalize_draft(data, allowed_related=posts)
+    draft = normalize_draft(data, allowed_related=posts)
+    draft["fact_checks"] = []  # 직접 쓴 글은 사실을 따지지 않고 서식만 입힌다
+    return draft
 
 
 def format_draft_with_retry(
@@ -1409,6 +1452,7 @@ def render_post(
     - 소제목 앞뒤 빈 줄, 문단 사이 빈 줄은 style.yaml
     - 이미지 위치 표시는 style에서 끈 경우 생략
     - 맨 위 게시판 줄, 사용한 모델 줄, 수정본이면 "바뀐 곳: ..." (제목 후보 위)
+    - 메모와 자료조사가 어긋난 중요한 값이 있으면 "확인할 것: ..." 줄 (본문에는 표시하지 않음)
     - 구분선 아래는 제목 없이 도입부터 바로 시작
     """
     heading_cfg = style.get("heading") or {}
@@ -1520,6 +1564,8 @@ def render_post(
             header_parts.append(f"{RESEARCH_PREFIX} 웹 검색 반영")
         else:
             header_parts.append(f"{RESEARCH_PREFIX} 실패 - 메모만 사용")
+    for check in draft.get("fact_checks") or []:
+        header_parts.append(f"{FACT_CHECKS_PREFIX} {check}")
     if header_parts:
         header_parts.append("")
     summary = (changes_summary or "").strip()
