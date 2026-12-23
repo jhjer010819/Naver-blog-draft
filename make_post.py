@@ -279,6 +279,7 @@ OUTLINE_RULES = """[뼈대 메모 규칙 - 위 [정보 채우기]보다 우선�
 FACT_RULES = """[확인 안 된 사실 처리 규칙 - 메모 규칙보다 우선한다]
 - 본문에 [확인 필요] 같은 표시를 쓰지 않는다. 글쓴이에게 묻는 문장도 쓰지 않는다.
 - 확실하지 않은 날짜·세부 수치·이름은 범용 문구로 바꾸거나 뺀다. 항목 자체는 남기고 그 값만 뺀다.
+- 거꾸로, 공식 출처로 확인된 조건·숫자·기한을 본문에 쓸 때는 뭉뚱그리지 말고 정확히 쓴다.
 - 메모에 있는 아래 내용은 바꾸거나 빼지 않고 메모대로 쓴다.
   - 글쓴이가 직접 겪거나 재거나 산 것 (경험, 측정값, 아이 이야기)
   - 가격·할인율, 마감일·신청 기간, 신청 자격과 서류, 건강 정보
@@ -288,7 +289,7 @@ FACT_RULES = """[확인 안 된 사실 처리 규칙 - 메모 규칙보다 우�
 RESEARCH_FACT_RULES = (
     "- (불확실)로 표시됐거나 [메모에서 확인 못 한 것]에 있는 날짜·세부 수치·이름은 확실하지 않은 것으로 본다.\n"
     "- fact_checks에는 가격·마감일·신청 자격·서류·건강 정보 가운데 메모와 자료조사의 값이 서로 다른 것만 넣는다. "
-    "본문은 메모대로 쓴다. 표기나 단위만 다르거나 자료조사에 없는 것은 넣지 않는다. 없으면 빈 배열로 둔다.\n"
+    "본문은 메모대로 쓴다. 표기나 단위만 다르거나 자료조사에 없는 것은 넣지 않는다. 메모에 적힌 질문이나 남이 한 말은 값이 아니므로 넣지 않는다. 없으면 빈 배열로 둔다.\n"
 )
 
 
@@ -327,8 +328,16 @@ def build_prompt(
             lines.append(f"{i}. {post['title']} | {post['url']}")
         lines.append(
             "응답 JSON의 related_posts에는 위 목록에서 고른 1~2개만 "
-            "title, url, lead(한 줄 소개)로 넣는다. 목록에 없는 url은 쓰지 않는다."
+            "title, url, lead(한 줄 소개)로 넣는다. 목록에 없는 url은 쓰지 않는다. "
+            "이 글과 같은 시리즈의 앞뒤 편이 있으면 먼저 고르고, 없으면 주제가 가장 가까운 글을 고른다."
         )
+        picked = memo_related_posts(notes, blog_posts)
+        if picked:
+            lines.append(
+                "글쓴이가 메모에 함께 볼 글을 정해 줬다. related_posts에는 아래 글만 이 순서대로 넣고, "
+                "본문이나 마무리에 링크 목록을 따로 쓰지 않는다."
+            )
+            lines.extend(f"- {post['title']} | {post['url']}" for post in picked)
         prompt += "\n" + "\n".join(lines) + "\n"
     else:
         prompt += (
@@ -542,6 +551,29 @@ def fetch_blog_posts(*, limit: int = BLOG_POST_LIMIT) -> list[dict[str, str]]:
 
 def _title_key(title: Any) -> str:
     return re.sub(r"\s+", "", unicodedata.normalize("NFC", str(title or "")))
+
+
+_MEMO_POST_RE = re.compile(rf"blog\.naver\.com/{BLOG_ID}/(\d{{9,}})")
+MAX_MEMO_RELATED = 5
+
+
+def memo_related_posts(
+    notes: str | None, posts: list[dict[str, str]] | None
+) -> list[dict[str, str]]:
+    """메모에 적힌 내 블로그 글(주소, 또는 '내부링크' 줄의 글번호)을 적힌 순서대로 돌려줍니다."""
+    by_no = {post["url"].rstrip("/").rsplit("/", 1)[-1]: post for post in posts or []}
+    found: list[dict[str, str]] = []
+    for line in str(notes or "").splitlines():
+        numbers = _MEMO_POST_RE.findall(line)
+        _, marker, rest = line.partition("내부링크")
+        if not marker:
+            _, marker, rest = line.partition("내부 링크")
+        if marker:
+            numbers += [n for n in re.findall(r"(?<!\d)\d{12}(?!\d)", rest) if n not in numbers]
+        for number in numbers:
+            if number in by_no and by_no[number] not in found:
+                found.append(by_no[number])
+    return found[:MAX_MEMO_RELATED]
 
 
 def normalize_related_posts(
@@ -824,6 +856,13 @@ def generate_draft(
     draft = normalize_draft(data, allowed_related=posts)
     if not (research or {}).get("summary"):
         draft["fact_checks"] = []  # 견줄 자료조사가 없으면 알릴 것도 없다
+    picked = memo_related_posts(notes, posts)
+    if picked:  # 글쓴이가 정해 준 글은 모델이 빠뜨리거나 바꿔도 그대로 넣는다
+        leads = {post["url"]: post["lead"] for post in draft["related_posts"]}
+        draft["related_posts"] = [
+            {"title": p["title"], "url": p["url"], "lead": leads.get(p["url"], p["title"])}
+            for p in picked
+        ]
     return draft
 
 

@@ -61,6 +61,13 @@ gh workflow run draft.yml \
   -f request='더 입말스럽게'
 ```
 
+메모·글 전체·수정 요청에 따옴표나 줄바꿈이 있으면 파일로 넘깁니다. 명령어 안에 바로 적으면 큰따옴표가 사라집니다.
+
+```bash
+gh workflow run draft.yml -f action=new -f mode=search -f topic='주제' -F notes=@notes.txt
+gh workflow run draft.yml -f action=format -f mode=search -F text=@post.txt
+```
+
 실행 상태 확인:
 
 ```bash

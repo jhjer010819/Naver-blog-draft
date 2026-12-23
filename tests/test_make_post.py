@@ -1831,3 +1831,37 @@ def test_main_applies_name_fixes_only_with_research(tmp_path, monkeypatch):
     assert mp.main(["브런치", "--out-dir", str(tmp_path / "b")]) == 0
     saved = json.loads((tmp_path / "b" / "latest.json").read_text(encoding="utf-8"))
     assert saved["name_fixes"] == [fix] and "아침 상" in saved["draft"]["title"]
+
+
+MEMO_POSTS = [
+    {"title": f"글 {n}", "url": f"https://blog.naver.com/life_note26/{n}"}
+    for n in ("224500000001", "224500000002", "224500000003")
+]
+
+
+def test_memo_related_posts_reads_urls_and_numbers_in_order():
+    notes = (
+        "참고 번호 224500000001 은 링크가 아님\n"
+        "https://m.blog.naver.com/life_note26/224500000003\n"
+        "내부링크: 224500000002·224500000003·224599999999"
+    )
+    assert [p["title"] for p in mp.memo_related_posts(notes, MEMO_POSTS)] == ["글 224500000003", "글 224500000002"]
+    assert mp.memo_related_posts("링크 없음", MEMO_POSTS) == []
+    assert mp.memo_related_posts(None, None) == []
+
+
+def test_generate_draft_uses_links_from_memo():
+    raw = {**SAMPLE_DRAFT, "related_posts": [{**MEMO_POSTS[1], "lead": "안내"}, {**MEMO_POSTS[0], "lead": "딴 글"}]}
+    common = dict(model="m", prompt_template="{topic}{notes_block}", api_key="k", blog_posts=MEMO_POSTS)
+    with patch.object(mp, "_generate_json", return_value=raw) as call:
+        got = mp.generate_draft("주제", "내부링크: 224500000003, 224500000002", **common)["related_posts"]
+        assert "아래 글만 이 순서대로" in call.call_args.args[0]
+        assert [(p["url"][-1], p["lead"]) for p in got] == [("3", "글 224500000003"), ("2", "안내")]
+        assert len(mp.generate_draft("주제", "메모", **common)["related_posts"]) == 2
+
+
+def test_double_quotes_survive_to_text_and_html(default_style):
+    line = '친구가 "등본도 떼 가야 하나?" 하고 <b>"바로"</b> 물었어요.'
+    draft = mp.normalize_draft({**SAMPLE_DRAFT, "intro": line})
+    assert '"등본도 떼 가야 하나?" 하고 "바로" 물었어요' in mp.render_post(draft, default_style)
+    assert "&quot;등본도 떼 가야 하나?&quot; 하고 <b>&quot;바로&quot;</b>" in mp.render_post_html(draft, default_style)
