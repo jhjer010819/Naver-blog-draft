@@ -8,6 +8,7 @@ style.yaml 규칙으로 스마트에디터용 일반 텍스트를 만듭니다.
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import os
 import re
@@ -141,6 +142,31 @@ POST_SCHEMA: dict[str, Any] = {
     },
 }
 
+PARTS_SCHEMA: dict[str, Any] = {
+    "type": "ARRAY",
+    "description": (
+        "섹션 안에서 게임·장소·상품마다 작은 소제목을 두는 묶음. name은 항목 이름만 한 줄, "
+        "paragraphs는 그 항목 소개, bullets는 그 아래 목록. 필요 없으면 빈 배열."
+    ),
+    "items": {
+        "type": "OBJECT",
+        "required": ["name", "paragraphs", "bullets"],
+        "properties": {
+            "name": {"type": "STRING"},
+            "paragraphs": {"type": "ARRAY", "items": STRING_WITH_EMPHASIS},
+            "bullets": {"type": "ARRAY", "items": STRING_WITH_EMPHASIS},
+        },
+    },
+}
+
+
+def _revise_properties() -> dict[str, Any]:
+    """새 초안과 같은 필드에, 섹션마다 작은 소제목 묶음(parts)을 더한 것."""
+    props = copy.deepcopy(POST_SCHEMA["properties"])
+    props["sections"]["items"]["properties"]["parts"] = PARTS_SCHEMA
+    return props
+
+
 REVISE_SCHEMA: dict[str, Any] = {
     "type": "OBJECT",
     "required": [
@@ -152,7 +178,7 @@ REVISE_SCHEMA: dict[str, Any] = {
         "changes_summary",
     ],
     "properties": {
-        **POST_SCHEMA["properties"],
+        **_revise_properties(),
         "changes_summary": {
             "type": "STRING",
             "description": "이번에 바뀐 곳을 한 줄로 요약한 설명",
@@ -740,7 +766,43 @@ def draft_search_text(draft: dict[str, Any]) -> str:
         parts.append(section.get("heading", ""))
         parts.extend(section.get("paragraphs") or [])
         parts.extend(section.get("bullets") or [])
+        for part in section.get("parts") or []:
+            parts.append(part.get("name", ""))
+            parts.extend(part.get("paragraphs") or [])
+            parts.extend(part.get("bullets") or [])
     return "\n".join(str(p) for p in parts if p)
+
+
+MAX_PAST_REQUESTS = 6
+AUTHOR_SENTENCE_MIN = 15
+
+
+def _squash(text: str) -> str:
+    return re.sub(r"\s+", "", strip_inline_tags(text))
+
+
+def author_sentences(
+    request: str, past_requests: list[str], original: dict[str, Any]
+) -> list[str]:
+    """글쓴이가 요청에 직접 써 준 문장. 앞선 요청의 것은 지금 글에 들어 있는 것만 셉니다."""
+    body = _squash(draft_search_text(original))
+    found: list[str] = []
+    for i, text in enumerate([*past_requests, request]):
+        verbatim = i == len(past_requests) and "그대로" in text
+        for sentence in re.split(r"(?<=[.!?~])\s+|(?<=[.!?~]\))\s+|\n+", text):
+            sentence = sentence.strip()
+            key = _squash(sentence)
+            if len(key) < AUTHOR_SENTENCE_MIN or sentence in found or "그대로" in sentence:
+                continue
+            # "그대로 넣어 줘"라고 했을 때는 완성된 문장으로 끝나는 것만 본문용으로 본다
+            if key in body or (verbatim and re.search(r"(?:다|요)[.!~)]+$", sentence)):
+                found.append(sentence)
+    return found
+
+
+def missing_sentences(sentences: list[str], draft: dict[str, Any]) -> list[str]:
+    body = _squash(draft_search_text(draft))
+    return [s for s in sentences if _squash(s) not in body]
 
 
 def build_revise_prompt(
@@ -753,6 +815,8 @@ def build_revise_prompt(
     titles_only: bool = False,
     blog_posts: list[dict[str, str]] | None = None,
     research: dict[str, Any] | None = None,
+    past_requests: list[str] | None = None,
+    missing: list[str] | None = None,
 ) -> str:
     """모드 프롬프트 규칙 + 원본 JSON + 수정 요청으로 수정용 프롬프트를 만듭니다."""
     base = build_prompt(
@@ -781,15 +845,40 @@ def build_revise_prompt(
             "응답 JSON에는 title, title_candidates(정확히 3개), changes_summary만 넣는다.\n"
         )
 
+    past = [r.strip() for r in past_requests or [] if r.strip()][-MAX_PAST_REQUESTS:]
+    past_block = (
+        "앞서 한 요청 (오래된 것부터. 이미 반영했지만, 이번 요청이 무엇을 가리키는지 여기서 읽는다):\n"
+        + "\n".join(f"{i}) {r}" for i, r in enumerate(past, 1))
+        + "\n"
+        if past
+        else ""
+    )
+    missing_block = (
+        "직전에 고친 글에서 글쓴이가 준 아래 문장이 빠지거나 바뀌었다. "
+        "이번 요청이 빼거나 바꾸라고 한 것이 아니면 글자 그대로 되살린다:\n"
+        + "\n".join(f"- {m}" for m in missing)
+        + "\n"
+        if missing
+        else ""
+    )
     return (
         f"{base}\n"
         "[수정 작업]\n"
         "아래 초안 JSON을 수정 요청에 맞게 고친다.\n"
-        "- 요청한 부분만 바꾸고 나머지는 그대로 유지한다.\n"
+        "- 수정 요청이 위 규칙(섹션 수, 항목 길이, 분량, 구성)과 다르면 수정 요청을 따른다.\n"
+        "- 먼저 요청의 범위를 정한다. 한 문장만 말했으면 그 문장만, 구성이나 형식을 말했으면 그 부분 전체를 새로 짠다. "
+        "말하지 않은 섹션은 글자 하나도 바꾸지 않는다.\n"
+        "- 요청이 형식을 보여 주는 본보기(예: \"이름 (소제목) / 소개 / - 2인: 내용\")이면, "
+        "본보기로 든 하나만이 아니라 같은 종류의 항목 모두에 그 형식을 똑같이 적용한다. 하나만 고치라고 했을 때만 하나만 고친다.\n"
+        "- 게임·장소·상품마다 소제목을 달라고 하면 그 섹션의 parts에 하나씩 넣고, 같은 내용을 bullets에 남기지 않는다. "
+        "합치라고 하면 겹치는 항목을 하나로 만든다. 소제목을 말하지 않았으면 parts를 새로 만들지 않는다.\n"
+        "- 글쓴이가 요청에 직접 써 준 문장은 이번 것이든 앞서 준 것이든 글자 그대로 둔다. 구성을 바꿀 때는 알맞은 자리로 옮기기만 한다.\n"
         "- 따옴표로 지정된 문장이 있으면 본문에서 해당 부분을 찾아 우선 수정한다.\n"
         "- 수정 요청에 적힌 사실은 글쓴이가 확인한 것이다. 그대로 쓰고 fact_checks에서도 뺀다.\n"
         "- 원본의 fact_checks는 요청으로 해결된 것만 빼고 그대로 둔다.\n"
         f"지정 문장:\n{quoted_block}\n"
+        f"{past_block}"
+        f"{missing_block}"
         f"수정 요청: {request.strip()}\n"
         f"원본 JSON:\n{draft_json}\n\n"
         "응답은 동일한 초안 필드에 changes_summary(무엇이 바뀌었는지 한 줄)를 추가한다.\n"
@@ -866,6 +955,12 @@ def generate_draft(
     return draft
 
 
+def saved_requests(latest: dict[str, Any]) -> list[str]:
+    """이 글에 지금까지 들어온 수정 요청."""
+    raw = latest.get("requests")
+    return [str(r) for r in raw if str(r).strip()] if isinstance(raw, list) else []
+
+
 def revise_draft(
     request: str,
     latest: dict[str, Any],
@@ -882,21 +977,28 @@ def revise_draft(
     if notes is not None and not isinstance(notes, str):
         notes = str(notes)
     original = normalize_draft(latest.get("draft") or latest)
+    past = saved_requests(latest)
 
     posts = blog_posts if blog_posts is not None else fetch_blog_posts()
     research = latest.get("research") if isinstance(latest.get("research"), dict) else None
-    prompt = build_revise_prompt(
-        prompt_template,
-        topic=topic or original["title"],
-        notes=notes,
-        draft=original,
-        request=request,
-        titles_only=titles_only,
-        blog_posts=posts,
-        research=research,
-    )
     schema = TITLES_ONLY_SCHEMA if titles_only else REVISE_SCHEMA
-    data = _generate_json(prompt, model=model, api_key=api_key, schema=schema)
+
+    def ask(missing: list[str] | None = None) -> dict[str, Any]:
+        prompt = build_revise_prompt(
+            prompt_template,
+            topic=topic or original["title"],
+            notes=notes,
+            draft=original,
+            request=request,
+            titles_only=titles_only,
+            blog_posts=posts,
+            research=research,
+            past_requests=past,
+            missing=missing,
+        )
+        return _generate_json(prompt, model=model, api_key=api_key, schema=schema)
+
+    data = ask()
 
     summary = str(data.get("changes_summary") or "").strip()
     if titles_only:
@@ -916,13 +1018,30 @@ def revise_draft(
             summary = "제목 후보만 다시 생성"
         return revised, summary
 
-    if posts:
-        revised = normalize_draft(data, allowed_related=posts)
-    else:
-        revised = normalize_draft(data, allowed_related=None)
-        revised["related_posts"] = list(original.get("related_posts") or [])
-    if not summary:
-        summary = "요청한 부분 수정"
+    def finish(raw: dict[str, Any]) -> dict[str, Any]:
+        done = normalize_draft(raw, allowed_related=posts or None)
+        if not posts:
+            done["related_posts"] = list(original.get("related_posts") or [])
+        for key in ("intro", "outro"):
+            # 글자는 그대로인데 문단 나눔만 사라졌으면 원래대로 둔다
+            if _squash(done[key]) == _squash(original[key]):
+                done[key] = original[key]
+        return done
+
+    revised = finish(data)
+    # 글쓴이가 써 준 문장이 사라졌으면 한 번만 다시 시킨다
+    wanted = author_sentences(request, past, original)
+    lost = missing_sentences(wanted, revised)
+    if lost:
+        again = ask(lost)
+        retried = finish(again)
+        still = missing_sentences(wanted, retried)
+        if len(still) < len(lost):
+            revised, lost = retried, still
+            summary = str(again.get("changes_summary") or "").strip()
+    summary = summary or "요청한 부분 수정"
+    if lost:
+        summary += " / 써 주신 문장 중 빠지거나 바뀐 것: " + " | ".join(x[:40] for x in lost)
     return revised, summary
 
 
@@ -940,6 +1059,28 @@ _BULLET_MARK_RE = re.compile(r"^((?:<[^<>]+>)*)\s*(?:[-•*·▪▶►]\ufe0e?\s
 def strip_bullet_mark(item: str) -> str:
     """목록 항목 맨 앞의 점(•, -, · 등)을 뗍니다. 점은 HTML 목록이 붙이므로 남기면 두 번 찍힙니다."""
     return _BULLET_MARK_RE.sub(r"\1", item.strip())
+
+
+def _clean_paragraphs(items: list[Any]) -> list[str]:
+    return [soften_angle_brackets(str(p).strip()) for p in items if str(p).strip()]
+
+
+def _clean_bullets(items: list[Any]) -> list[str]:
+    return [t for b in items if (t := strip_bullet_mark(soften_angle_brackets(str(b))))]
+
+
+def _normalize_parts(raw: Any) -> list[dict[str, Any]]:
+    """섹션 안 작은 소제목 묶음. 이름도 내용도 없는 것은 버립니다."""
+    parts: list[dict[str, Any]] = []
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict):
+            continue
+        name = strip_inline_tags(soften_angle_brackets(str(item.get("name") or ""))).strip()
+        paragraphs = _clean_paragraphs(item.get("paragraphs") or [])
+        bullets = _clean_bullets(item.get("bullets") or [])
+        if name or paragraphs or bullets:
+            parts.append({"name": name, "paragraphs": paragraphs, "bullets": bullets})
+    return parts
 
 
 def normalize_draft(
@@ -972,20 +1113,15 @@ def normalize_draft(
             raise ValueError(
                 f"sections[{i}]의 paragraphs/bullets는 배열이어야 합니다."
             )
-        normalized_sections.append(
-            {
-                "heading": soften_angle_brackets(heading.strip()),
-                "paragraphs": [
-                    soften_angle_brackets(str(p).strip())
-                    for p in paragraphs if str(p).strip()
-                ],
-                "bullets": [
-                    text
-                    for b in bullets
-                    if (text := strip_bullet_mark(soften_angle_brackets(str(b))))
-                ],
-            }
-        )
+        normalized: dict[str, Any] = {
+            "heading": soften_angle_brackets(heading.strip()),
+            "paragraphs": _clean_paragraphs(paragraphs),
+            "bullets": _clean_bullets(bullets),
+        }
+        parts = _normalize_parts(section.get("parts"))
+        if parts:
+            normalized["parts"] = parts
+        normalized_sections.append(normalized)
 
     title = soften_angle_brackets(data["title"].strip())
     raw_candidates = data.get("title_candidates")
@@ -1809,6 +1945,16 @@ def render_post(
             for item in bullets:
                 lines.append(item)
 
+        for part in section.get("parts") or []:
+            ensure_trailing_blanks(1)
+            if part["name"]:
+                lines.append(part["name"])
+            for i, para in enumerate(part["paragraphs"]):
+                if i > 0:
+                    append_blank(blank_between)
+                lines.append(para)
+            lines.extend(part["bullets"])
+
         if image_enabled:
             append_blank(blank_between)
             lines.append(image_text)
@@ -1966,6 +2112,20 @@ def render_post_html(draft: dict[str, Any], style: dict[str, Any]) -> str:
                 add_blank(1)
             add_bullets(bullets)
 
+        for i, part in enumerate(section.get("parts") or []):
+            if i > 0 or para_texts or bullets:
+                add_blank(1)
+            if part["name"]:
+                chunks.append(
+                    f'<p><span style="font-size:19px;"><b>{html_inline(part["name"])}</b></span></p>'
+                )
+            for j, para in enumerate(part["paragraphs"]):
+                if j > 0:
+                    add_blank(1)
+                add_paragraph(para)
+            if part["bullets"]:
+                add_bullets(part["bullets"])
+
         if image_enabled:
             add_blank(1)
             add_paragraph(image_text)
@@ -2099,6 +2259,7 @@ def save_latest(
     research: dict[str, Any] | None = None,
     name_fixes: list[dict[str, str]] | None = None,
     review: list[dict[str, str]] | None = None,
+    requests: list[str] | None = None,
 ) -> Path:
     """가장 최근 글 JSON을 drafts/latest.json에 저장합니다."""
     payload: dict[str, Any] = {
@@ -2119,6 +2280,8 @@ def save_latest(
         payload["name_fixes"] = name_fixes
     if review:
         payload["review"] = review
+    if requests:
+        payload["requests"] = requests
     body = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
     path = latest_json_path(out_dir)
     path.write_text(body, encoding="utf-8")
@@ -2531,6 +2694,9 @@ def main(argv: list[str] | None = None) -> int:
             research=research,
             name_fixes=name_fixes,
             review=review,
+            requests=(
+                [*saved_requests(latest), args.revise] if args.revise is not None else None
+            ),
         )
     except OSError as exc:
         print(f"오류: 결과 파일을 저장할 수 없습니다: {exc}", file=sys.stderr)

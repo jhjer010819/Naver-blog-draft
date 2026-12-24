@@ -783,7 +783,7 @@ def test_build_revise_prompt_includes_quoted_priority():
     )
     assert "빵, 계란, 채소만 있어도 충분해요." in prompt
     assert "본문에서 발견" in prompt
-    assert "요청한 부분만" in prompt
+    assert "말하지 않은 섹션은" in prompt
     assert SAMPLE_DRAFT["title"] in prompt
 
 
@@ -1900,3 +1900,99 @@ def test_review_draft_asks_twice_then_rechecks(monkeypatch):
 def test_review_failure_keeps_draft():
     with patch.object(mp, "review_draft", side_effect=RuntimeError("boom")):
         assert mp.review_draft_with_fallback(SAMPLE_DRAFT, models=["m"], api_key="k") == []
+
+
+# ---------------------------------------------------------------------------
+# 고치기: 항목별 소제목, 앞선 요청, 글쓴이가 준 문장
+# ---------------------------------------------------------------------------
+
+GIVEN = "아들이랑 저는 정말 재미있게 했던 모드예요."
+
+
+def _with_parts():
+    draft = json.loads(json.dumps(SAMPLE_DRAFT))
+    draft["sections"][0]["parts"] = [
+        {"name": "키노피오 팩토리", "paragraphs": ["구슬을 굴리는 게임입니다. " + GIVEN], "bullets": ["- 2인 플레이: 둘이서", "3~4인 플레이: 여럿이"]},
+        {"name": "", "paragraphs": [], "bullets": []},
+    ]
+    return draft
+
+
+def test_parts_are_kept_and_rendered_as_subheadings():
+    draft = mp.normalize_draft(_with_parts())
+    assert [p["name"] for p in draft["sections"][0]["parts"]] == ["키노피오 팩토리"]
+    text = mp.render_post(draft, {})
+    assert "\n\n키노피오 팩토리\n구슬을 굴리는" in text
+    assert "\n2인 플레이: 둘이서\n3~4인 플레이: 여럿이" in text
+    html = mp.render_post_html(draft, {})
+    assert '<span style="font-size:19px;"><b>키노피오 팩토리</b></span>' in html
+    assert "<li><b>2인 플레이</b>: 둘이서</li>" in html
+    assert GIVEN in mp.draft_search_text(draft)
+
+
+def test_drafts_without_parts_do_not_gain_the_field():
+    assert all("parts" not in s for s in mp.normalize_draft(SAMPLE_DRAFT)["sections"])
+    assert "parts" not in mp.POST_SCHEMA["properties"]["sections"]["items"]["properties"]
+
+
+def test_author_sentences_only_counts_text_meant_for_the_post():
+    draft = mp.normalize_draft(_with_parts())
+    past = ["게임마다 두 문장씩 짧게 써 주면 될 것 같아요.\n" + GIVEN]
+    assert mp.author_sentences("하나로 합쳐 줘", past, draft) == [GIVEN]
+    new = "이 문장 그대로 넣어 줘\n둘이 하면 호흡을 맞추는 재미가 꽤 쏠쏠합니다."
+    assert mp.author_sentences(new, [], draft) == ["둘이 하면 호흡을 맞추는 재미가 꽤 쏠쏠합니다."]
+
+
+def _revise(responses, latest):
+    prompts = []
+
+    def fake(prompt, **kwargs):
+        prompts.append(prompt)
+        return responses[len(prompts) - 1]
+
+    with patch.object(mp, "_generate_json", side_effect=fake):
+        draft, summary = mp.revise_draft(
+            "하나로 합쳐 줘", latest, model="m", prompt_template="규칙", api_key="k", blog_posts=[]
+        )
+    return draft, summary, prompts
+
+
+def test_revise_sends_past_requests_and_restores_lost_sentence():
+    latest = {"topic": "t", "draft": _with_parts(), "requests": ["첫 요청", "이 문장 그대로 넣어 줘\n" + GIVEN]}
+    lost = json.loads(json.dumps(SAMPLE_DRAFT)) | {"changes_summary": "합침"}
+    kept = _with_parts() | {"changes_summary": "합치고 되살림"}
+    draft, summary, prompts = _revise([lost, kept], latest)
+    assert "1) 첫 요청" in prompts[0] and "되살린다" not in prompts[0]
+    assert len(prompts) == 2 and f"- {GIVEN}" in prompts[1]
+    assert GIVEN in mp.draft_search_text(draft) and summary == "합치고 되살림"
+
+
+def test_revise_says_so_when_a_given_sentence_stays_lost():
+    latest = {"topic": "t", "draft": _with_parts(), "requests": [GIVEN]}
+    lost = json.loads(json.dumps(SAMPLE_DRAFT)) | {"changes_summary": "뺌"}
+    _, summary, prompts = _revise([lost, lost], latest)
+    assert len(prompts) == 2 and "빠지거나 바뀐 것" in summary and GIVEN[:20] in summary
+
+
+def test_main_revise_accumulates_requests(tmp_path, monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "k")
+    mp.save_latest(tmp_path, topic="t", mode="search", notes=None, draft=dict(SAMPLE_DRAFT), version=1, text_path=tmp_path / "20261224-search-글.txt")
+    with patch.object(mp, "fetch_blog_posts", return_value=[]), patch.object(
+        mp, "revise_draft_with_retry", return_value=(dict(SAMPLE_DRAFT), "요약", "m")
+    ):
+        for request in ("첫째", "둘째"):
+            assert mp.main(["--revise", request, "--out-dir", str(tmp_path)]) == 0
+    assert mp.load_latest(tmp_path)["requests"] == ["첫째", "둘째"]
+
+
+def test_author_sentences_split_after_parenthesis():
+    draft = mp.normalize_draft(_with_parts())
+    past = ["(반대로 한쪽이 못하면 원망을 들을 수도 있습니다.) " + GIVEN]
+    assert mp.author_sentences("줄여 줘", past, draft) == [GIVEN]
+
+
+def test_revise_keeps_paragraph_breaks_when_words_did_not_change():
+    original = dict(SAMPLE_DRAFT, outro="첫 문단입니다.\n\n둘째 문단입니다.")
+    flat = dict(SAMPLE_DRAFT, outro="첫 문단입니다. 둘째 문단입니다.", changes_summary="도입")
+    draft, _, _ = _revise([flat], {"topic": "t", "draft": original})
+    assert draft["outro"] == original["outro"]
