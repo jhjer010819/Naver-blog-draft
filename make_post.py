@@ -1162,72 +1162,294 @@ def normalize_draft(
 
 
 # ---------------------------------------------------------------------------
-# 서식만 입히기 (직접 쓴 글)
+# 서식만 입히기 (완성된 글 → 규칙으로 서식. AI를 부르지 않는다)
 # ---------------------------------------------------------------------------
 
-FORMAT_INSTRUCTIONS = """너는 네이버 블로그 편집자다. 아래 [원문]은 글쓴이가 직접 쓴 완성된 글이다.
-글은 고치지 말고 서식만 입힌다.
-
-[절대 규칙]
-- 원문의 글자를 바꾸거나, 빼거나, 더하지 않는다. 맞춤법·띄어쓰기·말투·이모지·문장부호도 그대로 둔다.
-- 문장 순서도 그대로 둔다. 할 수 있는 일은 원문을 필드로 나누고 <b>, <hl> 태그를 감싸는 것뿐이다.
-
-[나누는 법]
-- title: 원문 첫 줄이 제목이면 그 줄. 제목이 없으면 내용에 맞게 새로 짓는다.
-- intro: 첫 소제목 전까지의 문단. 문단이 여러 개면 빈 줄(\\n\\n)로 구분해 한 문자열에 넣는다.
-- sections: 소제목 줄(이모지나 번호로 시작하는 짧은 줄, 질문형 짧은 줄 등)마다 하나.
-  heading은 소제목 줄 그대로. 그 아래 문단은 paragraphs, 목록 줄(-, •, *, 1. 등으로 시작하거나 "항목: 설명" 꼴로 이어진 줄)은 bullets.
-  목록 기호(-, •, *)는 떼고 넣는다. 번호(1. ①)는 그대로 둔다.
-- 원문에서 빈 줄로 나뉜 문단은 paragraphs에서도 따로 둔다.
-- outro: 마지막 소제목 섹션 뒤에 오는 맺음 문단 (여러 개면 빈 줄로 구분). 없으면 마지막 섹션의 마지막 문단을 옮기지 말고 빈 문자열로 둔다.
-- title_candidates: 제목 후보 3개 (여기만 새로 지어도 된다). category: 게시판 분류.
-- related_posts: 아래 목록이 있으면 글과 관련된 1~2개를 고르고 lead(안내 한 줄)를 새로 쓴다.
-"""
+_CHECK_RE = re.compile(r"^((?:[✔✅☑]\ufe0f?)\s*)(.*)$")
+_HASH_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+)$")
+_NUMBERED_HEADING_RE = re.compile(r"^\d{1,2}[.)]\s+\S")
+_RULE_LINE_RE = re.compile(r"^\s*(?:-{3,}|\*{3,}|_{3,})\s*$")
+_META_RE = re.compile(
+    r"^(제목\s*후보\s*\d*|제목|게시판|카테고리|내부\s*링크)\s*[:：]\s*(.*)$"
+)
+_OWN_URL_RE = re.compile(rf"^https?://(?:m\.)?blog\.naver\.com/{BLOG_ID}/\d{{9,}}\S*$")
+MAX_HEADING_CHARS = 60
+MAX_TITLE_CHARS = 90
+_CATEGORY_HINTS = (
+    (CATEGORIES[1], r"닌텐도|스위치|게임|마인크래프트|마리오|포켓몬|포코피아"),
+    (CATEGORIES[0], r"초등|초[1-6]|학교|돌봄|입학|방학|워킹맘|육아|학부모"),
+)
 
 
-def _emphasis_rules(root: Path | None = None) -> str:
-    """style_voice.txt의 '7. 강조' 규칙만 잘라 옵니다."""
-    try:
-        voice = style_voice_path(root).read_text(encoding="utf-8")
-    except OSError:
-        return EMPHASIS_DESCRIPTION
-    match = re.search(r"^7\. 강조\n(.*?)(?=^\d+\. |\Z)", voice, re.M | re.S)
-    if not match:
-        return EMPHASIS_DESCRIPTION
-    return "[강조 규칙]\n" + match.group(1).strip()
+def _markup(text: str) -> str:
+    """**굵게**, ==형광펜== 을 <b>, <hl>로 바꿉니다. 이미 태그로 쓴 것은 그대로 둡니다."""
+    text = re.sub(r"\*\*(?=\S)([^\n]+?)(?<=\S)\*\*", r"<b>\1</b>", text)
+    text = re.sub(r"==(?=\S)([^\n=]+?)(?<=\S)==", r"<hl>\1</hl>", text)
+    return soften_angle_brackets(text)
 
 
-def build_format_prompt(
+def _starts_with_emoji(line: str) -> bool:
+    first = line[:1]
+    if not first or _CHECK_RE.match(line):
+        return False
+    # So: 그림 문자(📌 등), 숫자 이모지(1️⃣)는 뒤에 U+20E3이 온다. ①②는 No라 해당 없음
+    return unicodedata.category(first) == "So" or "\u20e3" in line[:3]
+
+
+def guess_category(title: str) -> str:
+    for category, pattern in _CATEGORY_HINTS:
+        if re.search(pattern, title):
+            return category
+    return CATEGORIES[2]
+
+
+def _split_meta(text: str) -> tuple[dict[str, Any], list[str]]:
+    """맨 위에 적은 '제목:', '제목후보:', '게시판:' 줄과 어디에든 적은 '내부링크:' 줄을 떼어 냅니다."""
+    meta: dict[str, Any] = {"title": "", "candidates": [], "category": "", "links": []}
+    body: list[str] = []
+    for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        match = _META_RE.match(line.strip())
+        key = re.sub(r"\s+", "", match.group(1)) if match else ""
+        value = match.group(2).strip() if match else ""
+        at_top = not any(x.strip() for x in body)
+        if key == "내부링크":
+            meta["links"].append(line.strip())
+        elif at_top and key == "제목" and not meta["title"]:
+            meta["title"] = value
+        elif at_top and key.startswith("제목후보"):
+            meta["candidates"] += [value] if value else []
+        elif at_top and key in ("게시판", "카테고리"):
+            meta["category"] = value
+        else:
+            body.append(line)
+    return meta, body
+
+
+def _take_title(meta: dict[str, Any], body: list[str], title_hint: str | None) -> str:
+    """제목을 정합니다: '제목:' 줄 → 첫 줄 '# 제목' → topic → 홀로 있는 짧은 첫 줄."""
+    at = next((i for i, line in enumerate(body) if line.strip()), None)
+    if at is None:
+        raise ValueError("서식을 입힐 본문이 비어 있습니다.")
+    first = body[at].strip()
+    hint = (title_hint or "").strip()
+    if meta["title"]:
+        return meta["title"]
+    if re.match(r"^#\s+\S", first):
+        body[at] = ""
+        return first[1:].strip()
+    if hint:
+        if _title_key(first) == _title_key(hint):
+            body[at] = ""
+        return hint
+    alone = at + 1 >= len(body) or not body[at + 1].strip()
+    if alone and len(first) <= MAX_TITLE_CHARS and not re.search(r"[.!]$", first):
+        body[at] = ""
+        return first
+    raise ValueError("제목을 찾지 못했습니다. 글 맨 위에 '제목: …' 줄을 넣어 주세요.")
+
+
+def _take_related(body: list[str]) -> list[dict[str, str]]:
+    """글 끝의 '👇 …' 묶음(안내 줄 + 내 블로그 주소)을 함께 볼 글로 뗍니다. 다른 글이 섞여 있으면 본문에 둡니다."""
+    start = next(
+        (i for i in range(len(body) - 1, -1, -1)
+         if re.sub(r"^#+\s*", "", body[i].strip()).startswith("👇")),
+        None,
+    )
+    if start is None:
+        return []
+    related: list[dict[str, str]] = []
+    lead = ""
+    for line in (x.strip() for x in body[start + 1:]):
+        if not line:
+            continue
+        if _OWN_URL_RE.match(line):
+            if not lead:
+                return []
+            related.append({"title": strip_inline_tags(lead), "url": line, "lead": lead})
+            lead = ""
+        elif lead:
+            return []
+        else:
+            lead = strip_bullet_mark(line)
+    if lead or not related:
+        return []
+    del body[start:]
+    return related
+
+
+def _blocks(lines: list[str]) -> list[list[str]]:
+    """빈 줄로 나뉜 덩어리."""
+    blocks: list[list[str]] = [[]]
+    for line in lines:
+        if line.strip():
+            blocks[-1].append(line.strip())
+        elif blocks[-1]:
+            blocks.append([])
+    return [b for b in blocks if b]
+
+
+def _is_plain_heading(blocks: list[list[str]], i: int) -> bool:
+    """#을 안 쓴 글의 소제목: 홀로 있는 짧은 줄이 이모지·번호·Q.로 시작할 때."""
+    line = strip_inline_tags(blocks[i][0])
+    if len(blocks[i]) > 1 or len(line) > MAX_HEADING_CHARS or i + 1 >= len(blocks):
+        return False
+    following = strip_inline_tags(blocks[i + 1][0])
+    if _starts_with_emoji(line):
+        return True
+    if _CHECK_RE.match(line):
+        return not re.search(r"[.!]$", line) and not _CHECK_RE.match(following)
+    if re.match(r"^Q\d*\.\s*\S.*\?$", line):
+        # 질문형 소제목. 바로 답(A.)이 오거나, 이모지 소제목을 따로 쓴 글이면 본문 속 Q&A다
+        own = any(len(b) == 1 and _starts_with_emoji(strip_inline_tags(b[0])) for b in blocks)
+        return not own and not re.match(r"^A\d*\.", following)
+    if not _NUMBERED_HEADING_RE.match(line) or re.search(r"[.!]$", line):
+        return False
+    # 번호 줄이 잇달아 나오면 소제목이 아니라 번호 목록이다
+    return not _NUMBERED_HEADING_RE.match(following)
+
+
+def _bold_check_label(line: str) -> str:
+    match = _CHECK_RE.match(line)
+    return match.group(1) + auto_bold_label(match.group(2)) if match else line
+
+
+def format_text(
     text: str,
     *,
     title_hint: str | None = None,
     blog_posts: list[dict[str, str]] | None = None,
-    root: Path | None = None,
-) -> str:
-    prompt = FORMAT_INSTRUCTIONS + "\n" + _emphasis_rules(root) + "\n"
-    if title_hint and title_hint.strip():
-        prompt += f"\n제목 참고: {title_hint.strip()}\n"
-    if blog_posts:
-        lines = ["\n[함께 보면 좋은 글 후보 목록]"]
-        for i, post in enumerate(blog_posts, 1):
-            lines.append(f"{i}. {post['title']} | {post['url']}")
-        lines.append("목록에 없는 url은 쓰지 않는다.")
-        prompt += "\n".join(lines) + "\n"
+) -> tuple[dict[str, Any], list[str]]:
+    """완성된 글을 글자와 순서 그대로 두고 서식 필드로 나눕니다. (초안, 알릴 것)을 돌려줍니다."""
+    notices: list[str] = []
+    meta, body = _split_meta(text)
+    title = strip_inline_tags(_markup(_take_title(meta, body, title_hint)))
+    related = _take_related(body)
+    if meta["links"]:
+        links = "\n".join(meta["links"])
+        picked = memo_related_posts(links, blog_posts)
+        related += [
+            {"title": p["title"], "url": p["url"], "lead": p["title"]}
+            for p in picked
+            if all(clean_post_url(p["url"]) != clean_post_url(r["url"]) for r in related)
+        ]
+        known = {p["url"].rstrip("/").rsplit("/", 1)[-1] for p in picked}
+        missing = [n for n in dict.fromkeys(re.findall(r"(?<!\d)\d{12}(?!\d)", links)) if n not in known]
+        if missing:
+            notices.append("글 목록에서 못 찾은 내부링크: " + "·".join(missing))
+
+    source = [_markup(line) for line in body if not _RULE_LINE_RE.match(line)]
+    use_hash = any(_HASH_HEADING_RE.match(line.strip()) for line in source)
+    if use_hash:  # 소제목 줄에 본문이 바로 붙어 있어도 따로 떼어 본다
+        spaced: list[str] = []
+        for line in source:
+            spaced += ["", line, ""] if _HASH_HEADING_RE.match(line.strip()) else [line]
+        source_blocks = _blocks(spaced)
     else:
-        prompt += "\nrelated_posts는 빈 배열로 둔다.\n"
-    prompt += f"\n[원문]\n{text.strip()}\n[원문 끝]\n"
-    return prompt
+        source_blocks = _blocks(source)
+
+    intro: list[str] = []
+    sections: list[dict[str, Any]] = []
+
+    def new_section(heading: str) -> None:
+        sections.append({"heading": heading, "paragraphs": [], "bullets": []})
+
+    def holder(for_paragraph: bool) -> dict[str, Any]:
+        """지금 채울 묶음. 목록 뒤에 다시 문단이 오면 새 묶음을 열어 순서를 지킨다."""
+        section = sections[-1]
+        current = section["parts"][-1] if section.get("parts") else section
+        if for_paragraph and current["bullets"]:
+            current = {"name": "", "paragraphs": [], "bullets": []}
+            section.setdefault("parts", []).append(current)
+        return current
+
+    def add_paragraph(lines: list[str]) -> None:
+        if not lines:
+            return
+        value = "\n".join(_bold_check_label(x) for x in lines)
+        if sections:
+            holder(True)["paragraphs"].append(value)
+        else:
+            intro.append(value)
+
+    for i, block in enumerate(source_blocks):
+        hashed = _HASH_HEADING_RE.match(block[0])
+        if hashed:
+            name = hashed.group(2).strip()
+            if len(hashed.group(1)) >= 3 and sections:
+                sections[-1].setdefault("parts", []).append(
+                    {"name": strip_inline_tags(name), "paragraphs": [], "bullets": []}
+                )
+            else:
+                new_section(name)
+            continue
+        if not use_hash and _is_plain_heading(source_blocks, i):
+            new_section(block[0])
+            continue
+        numbered = sum(bool(_NUMBERED_LINE_RE.match(x)) for x in block) >= 2
+        plain: list[str] = []
+        for line in block:
+            bullet = strip_bullet_mark(line)
+            is_number = numbered and bool(_NUMBERED_LINE_RE.match(line))
+            if bullet == line and not is_number:
+                plain.append(line)
+                continue
+            add_paragraph(plain)
+            plain = []
+            if not sections:  # 첫 소제목 전에 나온 목록
+                new_section("")
+            target = holder(False)
+            kind = bool(target["bullets"]) and bool(_NUMBERED_LINE_RE.match(target["bullets"][-1]))
+            if target["bullets"] and kind != is_number:  # 점 목록과 번호 목록은 섞지 않는다
+                target = holder(True)
+            target["bullets"].append(bullet)
+        add_paragraph(plain)
+
+    headings = [s["heading"] for s in sections if s["heading"]]
+    if not headings:
+        notices.append("소제목을 못 찾음 (소제목 줄 앞에 '## '를 붙이면 됩니다)")
+
+    category = meta["category"]
+    if category not in CATEGORIES:
+        if category:
+            notices.append(f"없는 게시판 이름이라 제목으로 골랐음: {category}")
+        category = guess_category(title)
+
+    draft = {
+        "title": title,
+        "title_candidates": [title, *(c for c in meta["candidates"] if c != title)][:3],
+        "category": category,
+        "intro": "\n\n".join(intro),
+        "sections": sections,
+        "outro": "",
+        "related_posts": related,
+        "fact_checks": [],
+    }
+    diffs = format_differences("\n".join(source), draft)
+    if diffs:  # 규칙이 글자를 빠뜨렸다면 조용히 넘기지 않는다
+        raise ValueError("서식을 입히다 원문과 달라졌습니다: " + ", ".join(diffs))
+    return draft, notices
 
 
-_LIST_MARK_RE = re.compile(r"^\s*(?:[-•*·▪︎▶►]\s+|#{1,6}\s+)", re.M)
+def same_title_state(out_dir: Path, title: str) -> dict[str, Any] | None:
+    """제목이 같은 초안이 이미 있으면 그 상태. 다시 서식을 입힐 때 같은 파일을 덮어쓰기 위함."""
+    for path in sorted(out_dir.glob("*.json"), reverse=True):
+        if path.name == LATEST_JSON_NAME or not path.with_suffix(".txt").is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            found = data["draft"]["title"]
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if _title_key(found) == _title_key(title):
+            return {**data, "text_path": str(path.with_suffix(".txt"))}
+    return None
 
 
 def _comparable(text: str) -> str:
-    """서식 검증용: 태그·목록 기호·마크다운·공백을 뺀 글자열."""
+    """서식 검증용: 태그·목록 기호·공백을 뺀 글자열."""
     text = strip_inline_tags(soften_angle_brackets(text))
-    text = _LIST_MARK_RE.sub("", text)
-    text = text.replace("**", "").replace("__", "")
-    return re.sub(r"\s+", "", text)
+    lines = [strip_bullet_mark(re.sub(r"^\s*#{1,6}\s+", "", x)) for x in text.split("\n")]
+    return re.sub(r"\s+", "", "".join(lines))
 
 
 def format_differences(
@@ -1236,24 +1458,14 @@ def format_differences(
     """원문과 서식 적용본의 본문 글자가 다른 곳을 짧게 돌려줍니다 (제목·함께 볼 글 제외)."""
     import difflib
 
-    body = "\n".join(
-        [draft.get("intro", "")]
-        + [
-            "\n".join(
-                [sec.get("heading", "")]
-                + list(sec.get("paragraphs") or [])
-                + list(sec.get("bullets") or [])
-            )
-            for sec in draft.get("sections") or []
-        ]
-        + [draft.get("outro", "")]
-    )
+    pieces = [draft.get("intro", "")]
+    for sec in draft.get("sections") or []:
+        pieces.append(sec.get("heading", ""))
+        for group in [sec, *(sec.get("parts") or [])]:
+            pieces += [group.get("name", ""), *(group.get("paragraphs") or []), *(group.get("bullets") or [])]
+    pieces.append(draft.get("outro", ""))
     src = _comparable(original)
-    out = _comparable(body)
-    title = _comparable(draft.get("title", ""))
-    # 원문 첫머리의 제목 줄은 title로 빠지므로 비교에서 뺀다
-    if title and src.startswith(title) and not out.startswith(title):
-        src = src[len(title):]
+    out = _comparable("\n".join(pieces))
     diffs: list[str] = []
     matcher = difflib.SequenceMatcher(None, src, out, autojunk=False)
     for op, i1, i2, j1, j2 in matcher.get_opcodes():
@@ -1269,51 +1481,6 @@ def format_differences(
     if len(diffs) > limit:
         diffs = diffs[:limit] + [f"외 {len(diffs) - limit}곳"]
     return diffs
-
-
-def format_draft(
-    text: str,
-    *,
-    model: str,
-    api_key: str,
-    title_hint: str | None = None,
-    blog_posts: list[dict[str, str]] | None = None,
-) -> dict[str, Any]:
-    posts = blog_posts if blog_posts is not None else []
-    prompt = build_format_prompt(text, title_hint=title_hint, blog_posts=posts)
-    data = _generate_json(prompt, model=model, api_key=api_key, schema=POST_SCHEMA)
-    draft = normalize_draft(data, allowed_related=posts)
-    draft["fact_checks"] = []  # 직접 쓴 글은 사실을 따지지 않고 서식만 입힌다
-    return draft
-
-
-def format_draft_with_retry(
-    text: str,
-    *,
-    models: list[str],
-    api_key: str,
-    title_hint: str | None = None,
-    blog_posts: list[dict[str, str]] | None = None,
-    attempts: int = 2,
-) -> tuple[dict[str, Any], str, list[str]]:
-    """서식 적용. 원문과 달라진 곳이 있으면 한 번 더 시도하고 가장 나은 결과를 씁니다."""
-    best: tuple[dict[str, Any], str, list[str]] | None = None
-    for _ in range(max(1, attempts)):
-        draft, model = call_with_model_fallback(
-            "서식 적용",
-            models,
-            lambda m: format_draft(
-                text, model=m, api_key=api_key,
-                title_hint=title_hint, blog_posts=blog_posts,
-            ),
-        )
-        diffs = format_differences(text, draft)
-        if best is None or len(diffs) < len(best[2]):
-            best = (draft, model, diffs)
-        if not diffs:
-            break
-    assert best is not None
-    return best
 
 
 def load_models(config: dict[str, Any]) -> list[str]:
@@ -2040,8 +2207,11 @@ def render_post_html(draft: dict[str, Any], style: dict[str, Any]) -> str:
             chunks.append(HTML_BLANK)
 
     def add_paragraph(text: str) -> None:
-        text = auto_bold_questions(text)
-        chunks.append(f"<p>{html_inline(text)}</p>")
+        lines = auto_bold_questions(text).split("\n")
+        # 문단 안 줄바꿈은 <p>를 나눠 살린다. 강조가 여러 줄에 걸쳐 있으면 나누지 않는다
+        if any(x.lower().count(f"<{t}>") != x.lower().count(f"</{t}>") for x in lines for t in ("b", "hl")):
+            lines = ["\n".join(lines)]
+        chunks.extend(f"<p>{html_inline(x)}</p>" for x in lines)
 
     def add_heading(text: str) -> None:
         chunks.append(
@@ -2094,6 +2264,8 @@ def render_post_html(draft: dict[str, Any], style: dict[str, Any]) -> str:
         if heading:
             add_blank(2)
             add_heading(heading)
+            add_blank(1)
+        elif chunks:
             add_blank(1)
 
         para_texts = [
@@ -2378,7 +2550,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--format-text",
         default=None,
         metavar="TEXT",
-        help="직접 쓴 글에 서식만 입힘 (글자는 그대로, topic은 제목 참고용으로 선택)",
+        help="완성된 글에 서식만 입힘 (글자는 그대로, AI·API 키 없이 동작, topic은 제목으로 선택)",
     )
     format_group.add_argument(
         "--format-file",
@@ -2402,7 +2574,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--target",
         metavar="KEYWORD",
         default=None,
-        help="--revise와 함께: 최근 글 대신 파일명에 KEYWORD가 든 글을 고침",
+        help="--revise·--format-*와 함께: 파일명에 KEYWORD가 든 글을 고치거나 덮어씀",
     )
     parser.add_argument(
         "--titles-only",
@@ -2440,6 +2612,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         return args
     args.format_mode = args.format_text is not None or args.format_file is not None
     if args.format_mode:
+        if args.titles_only:
+            parser.error("--titles-only는 --revise와 함께 사용합니다.")
         if args.revise is not None:
             parser.error("--format-text/--format-file은 --revise와 함께 쓰지 않습니다.")
         return args
@@ -2468,7 +2642,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
-    if not api_key:
+    if not api_key and not args.format_mode:  # 서식만 입힐 때는 AI를 부르지 않는다
         print(
             "오류: 환경변수 GEMINI_API_KEY가 설정되어 있지 않습니다.",
             file=sys.stderr,
@@ -2495,40 +2669,33 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.format_mode:
         mode = args.mode
-        notes = None
-        if args.format_text is not None:
-            source_text = args.format_text
-        else:
-            try:
-                source_text = args.format_file.read_text(encoding="utf-8")
-            except OSError as exc:
-                print(f"오류: 글 파일을 읽을 수 없습니다: {exc}", file=sys.stderr)
-                return 1
-        if not source_text.strip():
-            print("오류: 서식을 입힐 글이 비어 있습니다.", file=sys.stderr)
-            return 1
-        blog_posts = fetch_blog_posts()
         try:
-            draft, model_used, diffs = format_draft_with_retry(
-                source_text,
-                models=models,
-                api_key=api_key,
-                title_hint=args.topic,
-                blog_posts=blog_posts,
+            if args.format_text is not None:
+                source_text = args.format_text
+            else:
+                source_text = args.format_file.read_text(encoding="utf-8")
+            if not source_text.strip():
+                raise ValueError("서식을 입힐 글이 비어 있습니다.")
+            blog_posts = fetch_blog_posts() if re.search(r"내부\s*링크", source_text) else []
+            draft, notices = format_text(
+                source_text, title_hint=args.topic, blog_posts=blog_posts
             )
-        except Exception as exc:  # noqa: BLE001
+            # 같은 글을 다시 입히면 파일 이름을 바꾸지 않고 덮어쓴다 (칠판의 '초안' 칸이 그대로 맞도록)
+            if args.target:
+                previous = load_draft_state(out_dir, args.target)
+            else:
+                previous = same_title_state(out_dir, draft["title"])
+            if previous is not None:
+                target_path = latest_text_path(out_dir, previous)
+                version = int(previous.get("version") or 1) + 1
+        except (OSError, TypeError, ValueError) as exc:
             print(f"오류: {exc}", file=sys.stderr)
             return 1
-        if diffs:
-            changes_summary = (
-                "서식만 적용 - 원문과 다른 곳 확인 필요: " + ", ".join(diffs)
-            )
-        else:
-            changes_summary = "서식만 적용 (원문 글자 그대로)"
+        changes_summary = " / ".join(["서식만 적용 (원문 글자 그대로)", *notices])
         topic = args.topic or draft["title"]
         notes = source_text
         text = render_post(
-            draft, style, changes_summary=changes_summary, model_used=model_used
+            draft, style, changes_summary=changes_summary, version=version
         )
         html = render_post_html(draft, style)
     elif args.revise is not None:
@@ -2661,7 +2828,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.revise is not None:
         review = left_review(latest.get("review"), draft)
-    else:
+    elif not args.format_mode:
         print("검수 중 (Google 검색)...", file=sys.stderr)
         review = review_draft_with_fallback(draft, models=models, api_key=api_key)
         for item in review:

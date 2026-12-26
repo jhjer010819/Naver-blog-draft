@@ -24,7 +24,7 @@ on:
           - home
           - search
       topic:
-        description: "주제 (new일 때) · format일 때는 제목 참고용 (선택)"
+        description: "주제 (new일 때) · format일 때는 글에 제목이 없을 때 쓸 제목 (선택)"
         required: false
         type: string
       notes:
@@ -36,11 +36,11 @@ on:
         required: false
         type: string
       target:
-        description: "고칠 글 파일명 일부 (revise / titles일 때, 비우면 최근 글)"
+        description: "고칠 글 파일명 일부 (revise / titles일 때, 비우면 최근 글) · format일 때는 덮어쓸 글 (비우면 제목이 같은 글)"
         required: false
         type: string
       text:
-        description: "format일 때: 직접 쓴 글 전체 (글자는 그대로 두고 서식만 입힘)"
+        description: "format일 때: 완성된 글 전체 (글자는 그대로 두고 서식만 입힘, AI 사용 안 함)"
         required: false
         type: string
       research:
@@ -86,7 +86,8 @@ jobs:
           TEXT: ${{ inputs.text }}
         run: |
           set -euo pipefail
-          if [ -z "${GEMINI_API_KEY:-}" ]; then
+          # format·done은 AI를 부르지 않으므로 키가 없어도 된다
+          if [ -z "${GEMINI_API_KEY:-}" ] && [ "$ACTION" != "format" ] && [ "$ACTION" != "done" ]; then
             {
               echo "## Failed"
               echo
@@ -160,6 +161,7 @@ jobs:
             format)
               printf '%s' "$TEXT" > /tmp/format_source.txt
               ARGS+=(--format-file /tmp/format_source.txt --mode "$MODE" --out-dir drafts)
+              if [ -n "$TARGET" ]; then ARGS+=(--target "$TARGET"); fi
               if [ -n "$TOPIC" ]; then ARGS=("$TOPIC" "${ARGS[@]}"); fi
               ;;
             *)
