@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -260,41 +261,33 @@ def test_normalize_title_candidates_excess_keeps_first_three():
     assert data["title_candidates"] == ["하나", "둘", "셋"]
 
 
-def test_prompt_path_for_mode():
-    assert mp.prompt_path_for_mode("search").name == "prompt_search.txt"
-    assert mp.prompt_path_for_mode("home").name == "prompt_home.txt"
-    assert mp.prompt_path_for_mode("search").is_file()
-    assert mp.prompt_path_for_mode("home").is_file()
+def test_load_system_instructions_reads_one_guide():
+    """말투와 모드 규칙은 GUIDE.md 한 파일에서 이 순서로 읽는다."""
+    for mode, own, other in (("search", "[검색용 글]", "[홈판용 글]"), ("home", "[홈판용 글]", "[검색용 글]")):
+        text = mp.load_system_instructions(mode)
+        assert text.startswith("[말투]") and "### 쓰지 말 것" in text
+        assert text.index("### 쓰지 말 것") < text.index(own)
+        assert other not in text and "넘기는 형식\n" not in text and "action=format" not in text
     with pytest.raises(ValueError, match="모드"):
-        mp.prompt_path_for_mode("other")
+        mp.load_system_instructions("other")
 
 
-def test_load_system_instructions_order_voice_then_mode():
-    """시스템 지침은 style_voice.txt 다음에 모드 프롬프트 순서."""
-    voice = mp.load_prompt_template(mp.style_voice_path()).rstrip()
-    home = mp.load_prompt_template(mp.prompt_path_for_mode("home")).rstrip()
-    search = mp.load_prompt_template(mp.prompt_path_for_mode("search")).rstrip()
-
-    combined_home = mp.load_system_instructions("home")
-    combined_search = mp.load_system_instructions("search")
-
-    assert combined_home.startswith(voice)
-    assert home in combined_home
-    assert combined_home.index(voice) < combined_home.index(home)
-
-    assert combined_search.startswith(voice)
-    assert search in combined_search
-    assert combined_search.index(voice) < combined_search.index(search)
-
-    assert "공통 말투" in combined_home
-    assert "홈판 모드" in combined_home
-    assert "통합검색 모드" in combined_search
-
-
-def test_load_system_instructions_missing_style_voice(tmp_path):
-    (tmp_path / "prompt_home.txt").write_text("home only", encoding="utf-8")
-    with pytest.raises(FileNotFoundError, match="style_voice"):
+def test_load_system_instructions_missing_guide_or_section(tmp_path):
+    with pytest.raises(FileNotFoundError, match="GUIDE|가이드"):
         mp.load_system_instructions("home", root=tmp_path)
+    (tmp_path / "GUIDE.md").write_text("## 2. 말투\n내용\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="홈판용"):
+        mp.load_system_instructions("home", root=tmp_path)
+
+
+def test_guide_example_really_formats():
+    """가이드의 예시를 그대로 넘기면 서식이 입혀져야 한다."""
+    guide = (mp.ROOT / "GUIDE.md").read_text(encoding="utf-8")
+    example = re.search(r"^```\n(제목:.*?)^```", guide, re.M | re.S).group(1)
+    draft, notices = mp.format_text(example.replace(" (선택, 비우면 제목으로 고름)", ""))
+    assert notices == [] and len(draft["title_candidates"]) == 3
+    assert draft["category"] == mp.CATEGORIES[1]
+    assert draft["sections"][0]["heading"] == "📌 소제목" and len(draft["related_posts"]) == 1
 
 
 @pytest.mark.parametrize(
@@ -645,12 +638,8 @@ def test_main_home_mode_filename_and_prompt(tmp_path, capsys, monkeypatch):
         )
 
     assert code == 0
-    # style_voice + home 모드 프롬프트가 합쳐져 전달됨
-    assert "공통 말투" in captured["prompt_template"]
-    assert "홈판 모드" in captured["prompt_template"] or "이모지" in captured["prompt_template"]
-    assert captured["prompt_template"].index("공통 말투") < captured["prompt_template"].index(
-        "홈판 모드" if "홈판 모드" in captured["prompt_template"] else "이모지"
-    )
+    # 가이드의 말투 + 홈판 규칙이 합쳐져 전달됨
+    assert captured["prompt_template"].index("[말투]") < captured["prompt_template"].index("[홈판용 글]")
     out = capsys.readouterr().out
     assert "🍳 재료는 이렇게" in out
     files = list(tmp_path.glob("*-home-주말에-집에서-브런치-해-봤어요.txt"))
@@ -1742,7 +1731,7 @@ def test_render_post_shows_notes_mode_in_header():
 # ---------------------------------------------------------------------------
 
 def test_prompts_never_ask_for_confirm_tag():
-    voice = (mp.ROOT / "style_voice.txt").read_text(encoding="utf-8")
+    voice = (mp.ROOT / "GUIDE.md").read_text(encoding="utf-8")
     assert "[확인 필요]를 붙인다" not in voice
     for notes in (None, "짧은 메모", "뼈대: 가격 10,250원"):
         for research in (None, SAMPLE_RESEARCH, {}):
