@@ -220,24 +220,26 @@ def load_yaml(path: Path) -> dict[str, Any]:
     return data
 
 
-STYLE_VOICE_NAME = "style_voice.txt"
+GUIDE_NAME = "GUIDE.md"
+VOICE_SECTION = "2. 말투"
+MODE_SECTIONS = {"search": "3. 검색용 글", "home": "4. 홈판용 글"}
 
 
 def load_prompt_template(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
-def prompt_path_for_mode(mode: str, root: Path | None = None) -> Path:
-    """모드별 프롬프트 파일 경로 (prompt_search.txt / prompt_home.txt)."""
-    if mode not in MODES:
-        raise ValueError(f"지원하지 않는 모드입니다: {mode} (허용: {', '.join(MODES)})")
-    base = root if root is not None else ROOT
-    return base / f"prompt_{mode}.txt"
-
-
-def style_voice_path(root: Path | None = None) -> Path:
-    base = root if root is not None else ROOT
-    return base / STYLE_VOICE_NAME
+def guide_section(name: str, root: Path | None = None) -> str:
+    """GUIDE.md에서 '## 이름' 아래 내용. 글 규칙은 이 파일 한 곳에만 둔다."""
+    path = (root if root is not None else ROOT) / GUIDE_NAME
+    if not path.is_file():
+        raise FileNotFoundError(f"글쓰기 가이드가 없습니다: {path}")
+    match = re.search(
+        rf"^## {re.escape(name)}\n(.*?)(?=^## |\Z)", load_prompt_template(path), re.M | re.S
+    )
+    if not match or not match.group(1).strip():
+        raise ValueError(f"{GUIDE_NAME}에 '## {name}' 부분이 없습니다.")
+    return f"[{name[3:]}]\n{match.group(1).strip()}"
 
 
 def load_system_instructions(
@@ -246,22 +248,14 @@ def load_system_instructions(
     root: Path | None = None,
     mode_prompt_path: Path | None = None,
 ) -> str:
-    """style_voice.txt + 모드 프롬프트를 이 순서로 합친 시스템 지침.
-
-    style_voice.txt가 없으면 FileNotFoundError.
-    """
-    voice_path = style_voice_path(root)
-    if not voice_path.is_file():
-        raise FileNotFoundError(
-            f"공통 말투 파일이 없습니다: {voice_path}"
-        )
-    mode_path = (
-        mode_prompt_path
-        if mode_prompt_path is not None
-        else prompt_path_for_mode(mode, root=root)
-    )
-    voice = load_prompt_template(voice_path).rstrip()
-    mode_prompt = load_prompt_template(mode_path).rstrip()
+    """GUIDE.md의 말투 + 모드 규칙을 이 순서로 합친 시스템 지침."""
+    if mode not in MODES:
+        raise ValueError(f"지원하지 않는 모드입니다: {mode} (허용: {', '.join(MODES)})")
+    voice = guide_section(VOICE_SECTION, root)
+    if mode_prompt_path is not None:
+        mode_prompt = load_prompt_template(mode_prompt_path).rstrip()
+    else:
+        mode_prompt = guide_section(MODE_SECTIONS[mode], root)
     return f"{voice}\n\n{mode_prompt}\n"
 
 
@@ -2603,7 +2597,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--prompt",
         type=Path,
         default=None,
-        help="프롬프트 템플릿 파일 (생략 시 prompt_{mode}.txt)",
+        help="모드 규칙 파일 (생략 시 GUIDE.md의 해당 부분)",
     )
     args = parser.parse_args(argv)
     if args.done is not None:
