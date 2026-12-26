@@ -1554,49 +1554,109 @@ def _fmt_draft(outro="맺음말."):
     }
 
 
-FMT_SRC = '제목 줄\n\n도입 "따옴표" 문장.\n\n📌 소제목\n- 항목: 설명\n- 둘째\n\n맺음말.'
+FMT_SRC = '제목 줄\n\n' + (FMT_BODY := '도입 "따옴표" 문장.\n\n📌 소제목\n- 항목: 설명\n- 둘째\n\n맺음말.')
 
 
 def test_format_differences_none_when_only_tags_and_markers_added():
-    assert mp.format_differences(FMT_SRC, _fmt_draft()) == []
+    assert mp.format_differences(FMT_BODY, _fmt_draft()) == []
 
 
 def test_format_differences_reports_changed_words():
-    diffs = mp.format_differences(FMT_SRC, _fmt_draft("맺음말입니다."))
+    diffs = mp.format_differences(FMT_BODY, _fmt_draft("맺음말입니다."))
     assert diffs and "입니다" in diffs[0]
 
 
-def test_build_format_prompt_has_rules_text_and_posts():
-    prompt = mp.build_format_prompt(
-        FMT_SRC, blog_posts=[{"title": "글", "url": "https://blog.naver.com/x/1"}]
-    )
-    assert "글자를 바꾸거나" in prompt and "[강조 규칙]" in prompt
-    assert FMT_SRC in prompt and "https://blog.naver.com/x/1" in prompt
+def _run_format(tmp_path, monkeypatch, text, *extra):
+    """키도 AI도 네트워크도 없이 서식만 입힌다."""
+    def boom(*a, **k):
+        raise AssertionError("서식만 입힐 때는 부르면 안 됩니다")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    for name in ("_generate_json", "_grounded_text", "review_draft_with_fallback", "_http_get"):
+        monkeypatch.setattr(mp, name, boom)
+    return mp.main(["--format-text", text, "--out-dir", str(tmp_path), *extra])
 
 
-def test_format_mode_writes_draft_with_summary(tmp_path, monkeypatch):
-    monkeypatch.setenv("GEMINI_API_KEY", "k")
-    monkeypatch.setattr(mp, "fetch_blog_posts", lambda **_: [])
-    monkeypatch.setattr(mp, "format_draft", lambda *a, **k: _fmt_draft())
-    rc = mp.main(["--format-text", FMT_SRC, "--out-dir", str(tmp_path)])
-    assert rc == 0
+def test_format_mode_needs_no_key_no_ai_no_network(tmp_path, monkeypatch):
+    assert _run_format(tmp_path, monkeypatch, FMT_SRC) == 0
     txt = next(tmp_path.glob("*.txt")).read_text(encoding="utf-8")
-    assert "서식만 적용 (원문 글자 그대로)" in txt
+    assert "서식만 적용 (원문 글자 그대로)" in txt and "모델:" not in txt
     assert '도입 "따옴표" 문장.' in txt
+    state = json.loads((tmp_path / "latest.json").read_text(encoding="utf-8"))
+    assert "review" not in state and state["draft"]["title"] == "제목 줄"
 
 
-def test_format_retries_and_reports_diffs(tmp_path, monkeypatch):
-    monkeypatch.setenv("GEMINI_API_KEY", "k")
-    monkeypatch.setattr(mp, "fetch_blog_posts", lambda **_: [])
-    calls = []
-    def fake(*a, **k):
-        calls.append(1)
-        return _fmt_draft("맺음말입니다.")
-    monkeypatch.setattr(mp, "format_draft", fake)
-    rc = mp.main(["--format-text", FMT_SRC, "--out-dir", str(tmp_path)])
-    assert rc == 0 and len(calls) == 2
-    txt = next(tmp_path.glob("*.txt")).read_text(encoding="utf-8")
-    assert "원문과 다른 곳 확인 필요" in txt
+def test_format_keeps_order_of_paragraphs_and_lists():
+    src = "제목: 제목\n\n## 소제목\n\n앞 문단\n- 하나\n- 둘\n\n뒤 문단\n\n1. 첫째\n2. 둘째\n\n끝 문단"
+    draft, notices = mp.format_text(src)
+    assert notices == []
+    html = mp.render_post_html(draft, {})
+    order = [html.index(x) for x in ("앞 문단", "하나", "뒤 문단", "첫째", "끝 문단")]
+    assert order == sorted(order)
+    assert "<ul>" in html and "<ol>" in html
+    txt = mp.render_post(draft, {})
+    assert [txt.index(x) for x in ("앞 문단", "하나", "뒤 문단", "첫째")] == sorted(
+        txt.index(x) for x in ("앞 문단", "하나", "뒤 문단", "첫째"))
+
+
+def test_format_reads_marks_and_meta():
+    src = ("제목: 스위치2 후기\n제목후보: 둘째 제목\n게시판: 생활정보와 뉴스\n\n"
+           "**굵게** 그리고 ==형광펜==, <b>태그</b>\n\n## 소제목\n### 작은 제목\n✔️ 가격: 1만 원\n✔️ 기간: 1월")
+    draft, _ = mp.format_text(src)
+    assert draft["title_candidates"] == ["스위치2 후기", "둘째 제목"]
+    assert draft["category"] == "생활정보와 뉴스"
+    html = mp.render_post_html(draft, {})
+    assert "<b>굵게</b>" in html and "<b>태그</b>" in html and mp.HIGHLIGHT_STYLE in html
+    assert "**" not in html and "==" not in html and "#" not in html.replace(mp.HIGHLIGHT_STYLE, "")
+    assert "<p>✔️ <b>가격</b>: 1만 원</p>\n<p>✔️ <b>기간</b>: 1월</p>" in html
+    assert "font-size:19px" in html
+
+
+def test_format_plain_headings_by_emoji_or_number_but_not_number_list():
+    src = "제목\n\n도입.\n\n📌 1. 첫 소제목\n\n문단.\n\n2. 둘째 소제목\n\n문단.\n\n1. 가\n\n2. 나\n\n끝."
+    draft, _ = mp.format_text(src)
+    heads = [s["heading"] for s in draft["sections"]]
+    assert heads[:2] == ["📌 1. 첫 소제목", "2. 둘째 소제목"]
+    assert "1. 가" not in heads
+
+
+def test_format_check_and_question_headings():
+    qna = "제목\n\n📌 소제목\n\nQ. 되나요?\n\n됩니다."
+    assert [s["heading"] for s in mp.format_text(qna)[0]["sections"]] == ["📌 소제목"]
+    src = "제목\n\n✅ 확인 목록\n\n문단.\n\nQ. 둘 다 되나요?\n\n됩니다.\n\nQ. 안 되면?\n\nA. 다시 켭니다."
+    draft, _ = mp.format_text(src)
+    assert [s["heading"] for s in draft["sections"]] == ["✅ 확인 목록", "Q. 둘 다 되나요?"]
+
+
+def test_format_related_posts_from_tail_and_numbers():
+    url = f"https://blog.naver.com/{mp.BLOG_ID}/224000000001"
+    other = f"https://blog.naver.com/{mp.BLOG_ID}/224000000002"
+    src = f"제목\n\n본문.\n\n내부링크: 224000000002·224000000009\n\n👇 함께 보면 좋은 글\n\n안내 한 줄\n{url}"
+    draft, notices = mp.format_text(src, blog_posts=[{"title": "다른 글", "url": other}])
+    assert [(r["lead"], r["url"]) for r in draft["related_posts"]] == [("안내 한 줄", url), ("다른 글", other)]
+    assert any("224000000009" in n for n in notices)
+    assert "내부링크" not in mp.render_post_html(draft, {})
+
+
+def test_format_without_heading_says_so_and_keeps_text():
+    draft, notices = mp.format_text("제목\n\n도입.\n- 가\n- 나\n\n끝.")
+    assert any("소제목" in n for n in notices)
+    assert mp.format_differences("도입.\n- 가\n- 나\n\n끝.", draft) == []
+
+
+def test_format_without_title_fails(tmp_path, monkeypatch, capsys):
+    assert _run_format(tmp_path, monkeypatch, "첫 문장입니다.\n둘째 문장입니다.") == 1
+    assert "제목" in capsys.readouterr().err
+    assert mp.format_text("첫 문장입니다.\n둘째 문장입니다.", title_hint="넘긴 제목")[0]["title"] == "넘긴 제목"
+
+
+def test_format_again_overwrites_same_file(tmp_path, monkeypatch):
+    assert _run_format(tmp_path, monkeypatch, FMT_SRC) == 0
+    first = next(tmp_path.glob("*.txt")).name
+    assert _run_format(tmp_path, monkeypatch, FMT_SRC.replace("맺음말", "새 맺음말")) == 0
+    assert _run_format(tmp_path, monkeypatch, FMT_SRC.replace("제목 줄", "바꾼 제목"), "--target", "제목-줄") == 0
+    assert [p.name for p in tmp_path.glob("*.txt")] == [first]
+    txt = (tmp_path / first).read_text(encoding="utf-8")
+    assert "버전: 3" in txt and "바꾼 제목" in txt
 
 
 def test_auto_bold_label_when_only_description_is_bold():
@@ -1719,7 +1779,7 @@ def test_fact_checks_need_research_and_skip_format_mode():
         common = {"model": "m", "prompt_template": "t", "api_key": "k"}
         assert mp.generate_draft("주제", "메모", **common)["fact_checks"] == []
         assert mp.generate_draft("주제", "메모", research=SAMPLE_RESEARCH, **common)["fact_checks"] == ["가격: 1 / 2"]
-        assert mp.format_draft("글", model="m", api_key="k")["fact_checks"] == []
+    assert mp.format_text("제목\n\n글")[0]["fact_checks"] == []
 
 
 def test_titles_only_revise_keeps_fact_checks():
