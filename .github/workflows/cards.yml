@@ -1,0 +1,54 @@
+# 요약카드 그림 만들기. AI를 쓰지 않는다. 카드 내용은 부르는 쪽이 고른다 (cards/README.md)
+name: Summary cards
+
+on:
+  workflow_dispatch:
+    inputs:
+      key:
+        description: "글 ID-날짜시각 (예: 081-12291530)"
+        required: true
+        type: string
+      cards:
+        description: "카드 내용 JSON"
+        required: true
+        type: string
+      body:
+        description: "네이버에 저장된 본문 글자 전체"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: cards
+  cancel-in-progress: false
+
+jobs:
+  cards:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Draw
+        env:
+          KEY: ${{ inputs.key }}
+          CARDS: ${{ inputs.cards }}
+          BODY: ${{ inputs.body }}
+        run: |
+          [[ "$KEY" =~ ^[0-9]{3}-[0-9]{8}$ ]] || { echo "key는 081-12291530 같은 모양이어야 해요"; exit 1; }
+          npm i --no-save --no-audit --no-fund --prefix "$RUNNER_TEMP" playwright-core@1.56.0
+          printf '%s' "$CARDS" > "$RUNNER_TEMP/cards.json"
+          printf '%s' "$BODY" > "$RUNNER_TEMP/body.txt"
+          rm -rf cards/out/"${KEY%%-*}"-*
+          NODE_PATH="$RUNNER_TEMP/node_modules" node cards/render.js "$RUNNER_TEMP/cards.json" "$RUNNER_TEMP/body.txt" "cards/out/$KEY"
+      - name: Save
+        env:
+          KEY: ${{ inputs.key }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A cards/out
+          git commit -qm "cards: $KEY"
+          for i in 1 2 3 4 5; do git push -q && exit 0; git pull -q --rebase; sleep 2; done
+          exit 1
