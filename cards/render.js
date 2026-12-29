@@ -37,7 +37,7 @@ function check(cards, body) {
       if (n < 2 || n > 3) say('head는 2~3칸이어야 해요');
       rows.forEach((r, j) => { if ((r.cells || []).length !== n) say((j + 1) + '번째 줄 칸 수가 head와 달라요'); });
     }
-    if (rows.filter(r => r.pick).length > 1) say('형광펜(pick)은 한 줄만 돼요');
+    if (rows.filter(r => r.pick).length > 1) say('강조(pick)는 한 줄만 돼요');
     if (c.kind === 'split' && new Set(rows.map(r => r.side)).size !== 2) say('side는 딱 두 가지여야 해요');
     rows.forEach((r, j) => {
       const who = (j + 1) + '번째 줄', src = flat(r.src);
@@ -65,6 +65,21 @@ function check(cards, body) {
   return bad;
 }
 
+// 색 조합: 바탕, 글자, 옅은 글자, 선. 강조는 어느 색에서나 흰색
+const COLORS = [
+  { name: '하늘', bg: '#c5dff6', ink: '#11304c', sub: '#3a5872', line: '#9dc1e0' },
+  { name: '민트', bg: '#bfe8d8', ink: '#0f3a2c', sub: '#34604f', line: '#93cbb5' },
+  { name: '살구', bg: '#ffd3b8', ink: '#4a2310', sub: '#784a33', line: '#eeb08d' },
+  { name: '보라', bg: '#d9d1f5', ink: '#2b2150', sub: '#544a7e', line: '#b8abe3' },
+  { name: '레몬', bg: '#ffe684', ink: '#3b2f04', sub: '#665513', line: '#e3c351' },
+  { name: '분홍', bg: '#fbc9d5', ink: '#4c1527', sub: '#7a3d4f', line: '#eaa0b2' }
+];
+/** 글마다 순서를 섞어 앞에서부터 쓴다. 한 글 안에서는 색이 겹치지 않고, 같은 key면 늘 같은 색이다. */
+function colors(key) {
+  const rnd = i => require('crypto').createHash('md5').update(key + '/' + i).digest('hex');
+  return COLORS.map((c, i) => [rnd(i), c]).sort((a, b) => a[0] < b[0] ? -1 : 1).map(x => x[1]);
+}
+
 const esc = s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 function inner(c) {
   const R = c.rows, more = r => r.more ? `<div class="more">${esc(r.more)}</div>` : '';
@@ -81,19 +96,19 @@ function inner(c) {
   for (let d = 1; d <= last; d++) cells += `<i class="${r.days.includes(d) ? 'on' : ''}">${d}</i>`;
   return `<div class="cal"><div class="wk">${[...'일월화수목금토'].map(d => `<i>${d}</i>`).join('')}</div><div class="ds">${cells}</div></div><div class="key"><i></i>${esc(r.mark)}</div>`;
 }
-function page(c) {
+function page(c, k) {
   const font = fs.readFileSync(path.join(__dirname, 'font/PretendardVariable.woff2')).toString('base64');
-  return `<!doctype html><meta charset="utf-8"><style>@font-face{font-family:P;src:url(data:font/woff2;base64,${font}) format("woff2");font-weight:45 920}${fs.readFileSync(path.join(__dirname, 'card.css'), 'utf8')}</style><div class="card"><h1>${esc(c.title)}</h1>${inner(c)}${c.note ? `<div class="note">${esc(c.note)}</div>` : ''}</div>`;
+  return `<!doctype html><meta charset="utf-8"><style>@font-face{font-family:P;src:url(data:font/woff2;base64,${font}) format("woff2");font-weight:45 920}${fs.readFileSync(path.join(__dirname, 'card.css'), 'utf8')}</style><div class="card" style="--bg:${k.bg};--ink:${k.ink};--sub:${k.sub};--line:${k.line}"><h1>${esc(c.title)}</h1>${inner(c)}${c.note ? `<div class="note">${esc(c.note)}</div>` : ''}</div>`;
 }
 
 async function draw(cards, dir) {
   const { chromium } = require(process.env.PW || 'playwright-core');
   const b = await chromium.launch(process.env.CHROME ? { executablePath: process.env.CHROME } : process.env.PW ? {} : { channel: 'chrome' });
-  const bad = [];
+  const bad = [], pal = colors(path.basename(dir));
   try {
     const p = await b.newPage({ viewport: { width: 1080, height: 600 } });
     for (let i = 0; i < cards.length; i++) {
-      await p.setContent(page(cards[i])); await p.evaluate(() => document.fonts.ready);
+      await p.setContent(page(cards[i], pal[i % pal.length])); await p.evaluate(() => document.fonts.ready);
       const wide = await p.evaluate(() => [...document.querySelectorAll('.card *')].filter(e => e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== 'inline' || e.getBoundingClientRect().right > 1080).map(e => e.textContent.slice(0, 30)));
       if (wide.length) bad.push((i + 1) + '번 카드: 글자가 칸을 넘쳐요: ' + wide[0]);
       await p.screenshot({ path: path.join(dir, (i + 1) + '.png'), fullPage: true });
@@ -111,5 +126,5 @@ async function main(a) {
   fs.writeFileSync(path.join(a[2], 'result.json'), JSON.stringify(out, null, 1) + '\n');
   console.log(out.ok ? '만든 카드 ' + out.cards.length + '장' : bad.join('\n'));
 }
-module.exports = { check };
+module.exports = { check, colors, COLORS };
 if (require.main === module) main(process.argv.slice(2)).catch(e => { console.error(e); process.exit(1); });
