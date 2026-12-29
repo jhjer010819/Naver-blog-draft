@@ -2,7 +2,7 @@
 // 사용: node cards/render.js <카드.json> <본문.txt> <결과 폴더>
 // AI를 쓰지 않는다. 무엇을 카드로 만들지는 부르는 쪽(그록봇)이 고르고, 여기서는 검사하고 그리기만 한다.
 const fs = require('fs'), path = require('path');
-const MAX = 4;
+const MAX = 4, SIGN = '@워킹맘 김제리';
 const KINDS = {
   cases: { rows: [3, 5], len: { when: 22, then: 20, more: 26 }, need: ['when', 'then'] },
   table: { rows: [3, 7], len: {}, need: ['cells'] },
@@ -27,7 +27,7 @@ function check(cards, body) {
     const say = m => bad.push(at + ': ' + m);
     if (!k) return say('kind는 ' + Object.keys(KINDS).join(', ') + ' 중 하나여야 해요');
     if (!flat(c.title)) say('title이 없어요');
-    if (flat(c.title).length > 24) say('title이 24자를 넘어요');
+    if (flat(c.title).length > 20) say('title이 20자를 넘어요');
     const hit = lines.filter(l => l === flat(c.after)).length;
     if (hit !== 1) say('after "' + flat(c.after) + '" 줄이 본문에 ' + hit + '번 있어요. 소제목 한 줄을 그대로 적어야 해요');
     const rows = Array.isArray(c.rows) ? c.rows : [];
@@ -59,20 +59,29 @@ function check(cards, body) {
       nums(shown).forEach(n => { if (!have.includes(n)) say(who + '의 숫자 ' + n + '이(가) 그 줄의 src에 없어요'); });
     });
     const all = nums(text);
-    nums([c.title, c.note].concat(c.head || []).join(' ')).forEach(n => { if (!all.includes(n)) say('숫자 ' + n + '이(가) 본문에 없어요'); });
-    if (flat(c.note).length > 60) say('note가 60자를 넘어요');
+    if (c.point) {
+      const src = flat(c.point.src);
+      if (!flat(c.point.mark)) say('point에 mark가 없어요');
+      if (flat([c.point.mark, c.point.rest].join(' ')).length > 24) say('point가 24자를 넘어요');
+      if (src.length < 6 || !text.includes(src)) say('point의 src가 본문에 그대로 없어요');
+      nums([c.point.mark, c.point.rest].join(' ')).forEach(n => { if (!nums(src).includes(n)) say('point의 숫자 ' + n + '이(가) src에 없어요'); });
+    }
+    if (flat(c.top).length > 20) say('top이 20자를 넘어요');
+    if (flat(c.base).length > 30) say('base가 30자를 넘어요');
+    nums([c.title, c.note, c.top, c.base].concat(c.head || []).join(' ')).forEach(n => { if (!all.includes(n)) say('숫자 ' + n + '이(가) 본문에 없어요'); });
+    if (flat(c.note).length > 32) say('note가 32자를 넘어요');
   });
   return bad;
 }
 
-// 색 조합: 바탕, 글자, 옅은 글자, 선. 강조는 어느 색에서나 흰색
+// 색 조합: 바탕, 표 머리, 선, 강조 글자, 글자, 옅은 글자, 형광
 const COLORS = [
-  { name: '하늘', bg: '#c5dff6', ink: '#11304c', sub: '#3a5872', line: '#9dc1e0' },
-  { name: '민트', bg: '#bfe8d8', ink: '#0f3a2c', sub: '#34604f', line: '#93cbb5' },
-  { name: '살구', bg: '#ffd3b8', ink: '#4a2310', sub: '#784a33', line: '#eeb08d' },
-  { name: '보라', bg: '#d9d1f5', ink: '#2b2150', sub: '#544a7e', line: '#b8abe3' },
-  { name: '레몬', bg: '#ffe684', ink: '#3b2f04', sub: '#665513', line: '#e3c351' },
-  { name: '분홍', bg: '#fbc9d5', ink: '#4c1527', sub: '#7a3d4f', line: '#eaa0b2' }
+  { name: '하늘', bg: '#dcebfb', head: '#cbe0f9', line: '#afcbee', key: '#1d5bb8', ink: '#14233b', sub: '#465b78', hl: '#b4d3fa' },
+  { name: '민트', bg: '#d6f0e1', head: '#c3e7d2', line: '#a0d0b5', key: '#1a7142', ink: '#14301f', sub: '#42604f', hl: '#a6e0bd' },
+  { name: '레몬', bg: '#ffeebd', head: '#ffe293', line: '#e9c973', key: '#875900', ink: '#33270a', sub: '#66562b', hl: '#ffd658' },
+  { name: '분홍', bg: '#fbdde4', head: '#f8ccd6', line: '#ecaebc', key: '#a62450', ink: '#3a1721', sub: '#754653', hl: '#f9b0c2' },
+  { name: '보라', bg: '#e5defa', head: '#d6ccf6', line: '#beb0ea', key: '#5b3fb0', ink: '#241b41', sub: '#574c7a', hl: '#c8b9f6' },
+  { name: '살구', bg: '#ffe0cd', head: '#ffceb1', line: '#eeb191', key: '#9a3d0a', ink: '#3a2012', sub: '#734e3b', hl: '#ffb98f' }
 ];
 /** 글마다 순서를 섞어 앞에서부터 쓴다. 한 글 안에서는 색이 겹치지 않고, 같은 key면 늘 같은 색이다. */
 function colors(key) {
@@ -82,23 +91,23 @@ function colors(key) {
 
 const esc = s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 function inner(c) {
-  const R = c.rows, more = r => r.more ? `<div class="more">${esc(r.more)}</div>` : '';
-  if (c.kind === 'cases') return '<div class="cases">' + R.map(r => `<div class="case"><div class="when">${esc(r.when)}</div><div class="then">${r.pick ? `<b>${esc(r.then)}</b>` : esc(r.then)}</div>${more(r)}</div>`).join('') + '</div>';
-  if (c.kind === 'steps') return '<div class="steps">' + R.map((r, i) => `<div class="step"><div class="no">${i + 1}</div><div><div class="do">${esc(r.do)}</div>${more(r)}</div></div>`).join('') + '</div>';
+  const R = c.rows, on = r => r.pick ? ' pick' : '', more = r => r.more ? `<div class="more">${esc(r.more)}</div>` : '';
+  if (c.kind === 'cases') return R.map(r => `<div class="box case${on(r)}"><div class="chip">${esc(r.when)}</div><div class="then">${esc(r.then)}</div>${more(r)}</div>`).join('');
+  if (c.kind === 'steps') return '<div class="box steps">' + R.map((r, i) => `<div class="step"><div class="no">${i + 1}</div><div><div class="do">${esc(r.do)}</div>${more(r)}</div></div>`).join('') + '</div>';
   if (c.kind === 'split') {
     const sides = [...new Set(R.map(r => r.side))];
-    return '<div class="split">' + sides.map((s, i) => `<div class="side s${i}"><div class="sh"><b>${esc(s)}</b></div>${R.filter(r => r.side === s).map(r => `<div class="it">${esc(r.text)}</div>`).join('')}</div>`).join('') + '</div>';
+    return '<div class="halves">' + sides.map((s, i) => `<div class="box half h${i}"><div class="sh">${esc(s)}</div>${R.filter(r => r.side === s).map(r => `<div class="it">${esc(r.text)}</div>`).join('')}</div>`).join('') + '</div>';
   }
-  if (c.kind === 'table') return `<table class="n${c.head.length}"><tr>${c.head.map(h => `<th>${esc(h)}</th>`).join('')}</tr>${R.map(r => `<tr${r.pick ? ' class="pick"' : ''}>${r.cells.map(x => `<td><span>${esc(x)}</span></td>`).join('')}</tr>`).join('')}</table>`;
+  if (c.kind === 'table') return `<div class="box"><table class="n${c.head.length}"><tr>${c.head.map(h => `<th>${esc(h)}</th>`).join('')}</tr>${R.map(r => `<tr class="${on(r)}">${r.cells.map(x => `<td>${esc(x)}</td>`).join('')}</tr>`).join('')}</table></div>`;
   const r = R[0], [y, m] = r.month.split('-').map(Number), first = new Date(Date.UTC(y, m - 1, 1)).getUTCDay(), last = new Date(Date.UTC(y, m, 0)).getUTCDate();
   let cells = '';
   for (let i = 0; i < first; i++) cells += '<i></i>';
-  for (let d = 1; d <= last; d++) cells += `<i class="${r.days.includes(d) ? 'on' : ''}">${d}</i>`;
-  return `<div class="cal"><div class="wk">${[...'일월화수목금토'].map(d => `<i>${d}</i>`).join('')}</div><div class="ds">${cells}</div></div><div class="key"><i></i>${esc(r.mark)}</div>`;
+  for (let d = 1; d <= last; d++) cells += `<i${r.days.includes(d) ? ' class="on"' : ''}>${d}</i>`;
+  return `<div class="box cal"><div class="wk">${[...'일월화수목금토'].map(d => `<i>${d}</i>`).join('')}</div><div class="ds">${cells}</div><div class="key"><i></i>${esc(r.mark)}</div></div>`;
 }
 function page(c, k) {
   const font = fs.readFileSync(path.join(__dirname, 'font/PretendardVariable.woff2')).toString('base64');
-  return `<!doctype html><meta charset="utf-8"><style>@font-face{font-family:P;src:url(data:font/woff2;base64,${font}) format("woff2");font-weight:45 920}${fs.readFileSync(path.join(__dirname, 'card.css'), 'utf8')}</style><div class="card" style="--bg:${k.bg};--ink:${k.ink};--sub:${k.sub};--line:${k.line}"><h1>${esc(c.title)}</h1>${inner(c)}${c.note ? `<div class="note">${esc(c.note)}</div>` : ''}</div>`;
+  return `<!doctype html><meta charset="utf-8"><style>@font-face{font-family:P;src:url(data:font/woff2;base64,${font}) format("woff2");font-weight:45 920}${fs.readFileSync(path.join(__dirname, 'card.css'), 'utf8')}</style><div class="card" style="${['bg', 'head', 'line', 'key', 'ink', 'sub', 'hl'].map(x => '--' + x + ':' + k[x]).join(';')}">${c.top ? `<div class="top">${esc(c.top)}</div>` : ''}<h1>${esc(c.title)}</h1>${inner(c)}${c.point ? `<div class="point"><b>${esc(c.point.mark)}</b>${c.point.rest ? ' ' + esc(c.point.rest) : ''}</div>` : ''}${c.note ? `<div class="note">${esc(c.note)}</div>` : ''}<div class="foot">${c.base ? `<div class="base">${esc(c.base)}</div>` : ''}${SIGN}</div></div>`;
 }
 
 async function draw(cards, dir) {
