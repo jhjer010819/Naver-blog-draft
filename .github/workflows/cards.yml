@@ -40,15 +40,18 @@ jobs:
           npm i --no-save --no-audit --no-fund --prefix "$RUNNER_TEMP" playwright-core@1.56.0
           printf '%s' "$CARDS" > "$RUNNER_TEMP/cards.json"
           printf '%s' "$BODY" > "$RUNNER_TEMP/body.txt"
-          rm -rf cards/out/"${KEY%%-*}"-*
-          NODE_PATH="$RUNNER_TEMP/node_modules" node cards/render.js "$RUNNER_TEMP/cards.json" "$RUNNER_TEMP/body.txt" "cards/out/$KEY"
+          NODE_PATH="$RUNNER_TEMP/node_modules" node cards/render.js "$RUNNER_TEMP/cards.json" "$RUNNER_TEMP/body.txt" "$RUNNER_TEMP/$KEY"
+      # main에 넣으면 그때 돌고 있던 초안 저장이 밀려서 실패한다. 그림은 cards-out 가지에만 둔다
       - name: Save
         env:
           KEY: ${{ inputs.key }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A cards/out
-          git commit -qm "cards: $KEY"
-          for i in 1 2 3 4 5; do git push -q && exit 0; git pull -q --rebase; sleep 2; done
-          exit 1
+          if git fetch -q --depth 1 origin cards-out; then git worktree add -q -B cards-out "$RUNNER_TEMP/out" FETCH_HEAD; else git worktree add -q --orphan -b cards-out "$RUNNER_TEMP/out"; fi
+          cd "$RUNNER_TEMP/out"
+          rm -rf "${KEY%%-*}"-*
+          cp -r "$RUNNER_TEMP/$KEY" .
+          git add -A
+          git diff --cached --quiet || git commit -qm "cards: $KEY"
+          git push -q origin cards-out
