@@ -2,6 +2,9 @@
 name: Summary cards
 
 on:
+  push:
+    branches: [claude/admiring-albattani-s1mo0c]
+    paths: [cards/trial/**]
   workflow_dispatch:
     inputs:
       key:
@@ -32,19 +35,19 @@ jobs:
       - uses: actions/checkout@v4
       - name: Draw
         env:
-          KEY: ${{ inputs.key }}
+          KEY: 082-12291700
           CARDS: ${{ inputs.cards }}
           BODY: ${{ inputs.body }}
         run: |
           [[ "$KEY" =~ ^[0-9]{3}-[0-9]{8}$ ]] || { echo "key는 081-12291530 같은 모양이어야 해요"; exit 1; }
           npm i --no-save --no-audit --no-fund --prefix "$RUNNER_TEMP" playwright-core@1.56.0
-          printf '%s' "$CARDS" > "$RUNNER_TEMP/cards.json"
-          printf '%s' "$BODY" > "$RUNNER_TEMP/body.txt"
+          cat cards/trial/082.json > "$RUNNER_TEMP/cards.json"
+          cat cards/trial/082.txt > "$RUNNER_TEMP/body.txt"
           rm -rf cards/out/"${KEY%%-*}"-*
           NODE_PATH="$RUNNER_TEMP/node_modules" node cards/render.js "$RUNNER_TEMP/cards.json" "$RUNNER_TEMP/body.txt" "cards/out/$KEY"
       - name: Save
         env:
-          KEY: ${{ inputs.key }}
+          KEY: 082-12291700
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
