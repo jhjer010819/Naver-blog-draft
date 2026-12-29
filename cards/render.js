@@ -67,9 +67,7 @@ function check(cards, body) {
       nums([c.point.mark, c.point.rest].join(' ')).forEach(n => { if (!nums(src).includes(n)) say('point의 숫자 ' + n + '이(가) src에 없어요'); });
     }
     if (flat(c.top).length > 20) say('top이 20자를 넘어요');
-    if (flat(c.base).length > 30) say('base가 30자를 넘어요');
-    nums([c.title, c.note, c.top, c.base].concat(c.head || []).join(' ')).forEach(n => { if (!all.includes(n)) say('숫자 ' + n + '이(가) 본문에 없어요'); });
-    if (flat(c.note).length > 32) say('note가 32자를 넘어요');
+    nums([c.title, c.top].concat(c.head || []).join(' ')).forEach(n => { if (!all.includes(n)) say('숫자 ' + n + '이(가) 본문에 없어요'); });
   });
   return bad;
 }
@@ -107,7 +105,7 @@ function inner(c) {
 }
 function page(c, k) {
   const font = fs.readFileSync(path.join(__dirname, 'font/PretendardVariable.woff2')).toString('base64');
-  return `<!doctype html><meta charset="utf-8"><style>@font-face{font-family:P;src:url(data:font/woff2;base64,${font}) format("woff2");font-weight:45 920}${fs.readFileSync(path.join(__dirname, 'card.css'), 'utf8')}</style><div class="card" style="${['bg', 'head', 'line', 'key', 'ink', 'sub', 'hl'].map(x => '--' + x + ':' + k[x]).join(';')}">${c.top ? `<div class="top">${esc(c.top)}</div>` : ''}<h1>${esc(c.title)}</h1>${inner(c)}${c.point ? `<div class="point"><b>${esc(c.point.mark)}</b>${c.point.rest ? ' ' + esc(c.point.rest) : ''}</div>` : ''}${c.note ? `<div class="note">${esc(c.note)}</div>` : ''}<div class="foot">${c.base ? `<div class="base">${esc(c.base)}</div>` : ''}${SIGN}</div></div>`;
+  return `<!doctype html><meta charset="utf-8"><style>@font-face{font-family:P;src:url(data:font/woff2;base64,${font}) format("woff2");font-weight:45 920}${fs.readFileSync(path.join(__dirname, 'card.css'), 'utf8')}</style><div class="card" style="${['bg', 'head', 'line', 'key', 'ink', 'sub', 'hl'].map(x => '--' + x + ':' + k[x]).join(';')}">${c.top ? `<div class="top">${esc(c.top)}</div>` : ''}<h1>${esc(c.title)}</h1>${inner(c)}${c.point ? `<div class="point"><span><b>${esc(c.point.mark)}</b>${c.point.rest ? ' ' + esc(c.point.rest) : ''}</span></div>` : ''}<div class="foot">${SIGN}</div></div>`;
 }
 
 async function draw(cards, dir) {
@@ -118,6 +116,8 @@ async function draw(cards, dir) {
     const p = await b.newPage({ viewport: { width: 1080, height: 600 } });
     for (let i = 0; i < cards.length; i++) {
       await p.setContent(page(cards[i], pal[i % pal.length])); await p.evaluate(() => document.fonts.ready);
+      // 형광 한 줄은 한 줄에 들어가는 가장 큰 크기로 (78~62px)
+      await p.evaluate(() => { const e = document.querySelector('.point'); if (!e) return; const s = e.firstElementChild; for (let z = 78; z >= 62; z -= 2) { e.style.fontSize = z + 'px'; if (s.offsetWidth <= e.clientWidth) return; } e.classList.add('wrap'); });
       const wide = await p.evaluate(() => [...document.querySelectorAll('.card *')].filter(e => e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== 'inline' || e.getBoundingClientRect().right > 1080).map(e => e.textContent.slice(0, 30)));
       if (wide.length) bad.push((i + 1) + '번 카드: 글자가 칸을 넘쳐요: ' + wide[0]);
       await p.screenshot({ path: path.join(dir, (i + 1) + '.png'), fullPage: true });

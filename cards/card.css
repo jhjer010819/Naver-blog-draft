@@ -1,7 +1,7 @@
 *{box-sizing:border-box;margin:0}
 body{width:1080px;font-family:P,sans-serif;word-break:keep-all;overflow-wrap:break-word;-webkit-font-smoothing:antialiased}
 i{font-style:normal}
-.card{background:var(--bg);color:var(--ink);padding:58px 52px 50px;text-align:center}
+.card{background:var(--bg);color:var(--ink);padding:58px 52px 36px;text-align:center}
 .top{font-size:36px;font-weight:600;color:var(--sub);margin-bottom:16px}
 h1{font-size:72px;line-height:1.25;font-weight:800;letter-spacing:-.03em;margin-bottom:44px;text-wrap:balance}
 .box{background:#fff;border:3px solid var(--line);border-radius:36px;overflow:hidden;box-shadow:0 8px 26px color-mix(in srgb,var(--key) 9%,transparent)}
@@ -27,6 +27,5 @@ tr.pick td:first-child,tr.pick td:last-child{color:var(--key)}
 .wk{font-size:38px;font-weight:600;color:var(--sub);padding-bottom:18px;border-bottom:2px solid var(--line);margin-bottom:14px}
 .ds i{font-size:46px;width:88px;height:88px;line-height:88px;margin:5px auto;color:var(--sub);font-variant-numeric:tabular-nums}.ds .on{background:var(--key);color:#fff;font-weight:800;border-radius:50%}
 .key{display:flex;justify-content:center;align-items:center;gap:16px;font-size:40px;font-weight:650;margin-top:18px}.key i{width:36px;height:36px;background:var(--key);border-radius:50%}
-.point{font-size:52px;font-weight:800;letter-spacing:-.03em;line-height:1.5;margin-top:42px}.point b{font-weight:inherit;background:var(--hl);border-radius:16px;padding:6px 20px 8px;-webkit-box-decoration-break:clone}
-.note{font-size:38px;font-weight:600;line-height:1.35;background:var(--head);border-radius:99px;padding:18px 34px 19px;margin:30px 10px 0}
-.foot{font-size:39px;font-weight:750;letter-spacing:-.02em;margin-top:42px}.base{font-size:33px;font-weight:500;letter-spacing:0;color:var(--sub);margin-bottom:8px}
+.point{font-weight:800;letter-spacing:-.035em;line-height:1.45;margin-top:44px;white-space:nowrap}.point.wrap{white-space:normal;text-wrap:balance}.point b{font-weight:inherit;background:var(--hl);border-radius:18px;padding:4px 20px 8px;-webkit-box-decoration-break:clone}
+.foot{font-size:28px;font-weight:500;color:var(--sub);margin-top:36px}

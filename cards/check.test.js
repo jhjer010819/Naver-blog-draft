@@ -12,7 +12,7 @@ assert.deepEqual(check([one('cases', { when: '쉬어요', then: '1/2 ~ 2/19', sr
 bad(T({ rows: [{ cells: ['기본판', '41,420원', '41,420원'], src: '기본판: 41,420원 → 31,060원' }, { cells: ['디럭스', '55,230원', '31,060원'], src: '디럭스: 55,230원 → 41,420원' }] }), /31060/); // 줄이 바뀐 가격
 bad(T({ rows: [{ cells: ['기본판', '1원', '2원'], src: '본문에 없는 문장입니다' }, { cells: ['a', 'b', 'c'], src: '' }] }), /그대로 없어요/);
 bad(T({ after: '가격' }), /0번/);
-bad(T({ note: '세일은 9월까지' }), /숫자 9/);
+bad(T({ top: '세일은 9월까지' }), /숫자 9/);
 bad(D([1, 2]), /1\/8이 days에서 빠졌어요/); bad(D([1, 2, 8, 9]), /1\/9이 src에 없어요/);
 bad(one('cases', { when: '용량', then: '2.1GB', src: '용량은 1.2GB' }), /2\.1/);
 bad([T(), T(), T(), T(), T()], /4장까지만/); bad(one('cases', { when: '용량', then: '1.2GB', pick: true, src: '용량은 1.2GB' }), /한 줄만/); bad({ kind: 'photo' }, /kind는/); bad(T({ title: '가'.repeat(25) }), /20자/);
@@ -26,5 +26,5 @@ const lum = h => [1, 3, 5].map(i => parseInt(h.substr(i, 2), 16) / 255).map(v =>
 const q = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((m, n) => n - m); return (x + .05) / (y + .05); };
 COLORS.forEach(c => { const v = { 바탕위글자: q(c.ink, c.bg), 바탕위옅은글자: q(c.sub, c.bg), 머리옅은글자: q(c.sub, c.head), 강조: q(c.key, '#ffffff'), 머리강조: q(c.key, c.head), 형광위글자: q(c.ink, c.hl) }; Object.keys(v).forEach(k => assert.ok(v[k] >= 4.5, c.name + ' ' + k + ' ' + v[k].toFixed(2))); });
 bad(T({ point: { mark: '기본판 41,420원', src: '디럭스: 55,230원' } }), /point의 숫자 41420/); bad(T({ point: { mark: '지금 사세요', src: '없는 문장이에요' } }), /point의 src/);
-assert.deepEqual(check([T({ top: '한국 e숍', point: { mark: '기본판 31,060원', src: '기본판: 41,420원 → 31,060원' } })], body), []); bad(T({ base: '2026.12.29 기준' }), /숫자 2026/);
+assert.deepEqual(check([T({ top: '한국 e숍', point: { mark: '기본판 31,060원', src: '기본판: 41,420원 → 31,060원' } })], body), []); bad(T({ top: '2026.12.29 기준' }), /숫자 2026/);
 console.log('모두 통과', JSON.stringify(first));
