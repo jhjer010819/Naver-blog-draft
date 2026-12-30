@@ -29,7 +29,7 @@ function check(cards, body) {
     if (!flat(c.title)) say('title이 없어요');
     if (flat(c.title).length > 20) say('title이 20자를 넘어요');
     const hit = lines.filter(l => l === flat(c.after)).length;
-    if (hit !== 1) say('after "' + flat(c.after) + '" 줄이 본문에 ' + hit + '번 있어요. 소제목 한 줄을 그대로 적어야 해요');
+    if (hit !== 1) say('after "' + flat(c.after) + '" 줄이 본문에 ' + hit + '번 있어요. 본문 한 줄을 그대로 적어야 해요');
     const rows = Array.isArray(c.rows) ? c.rows : [];
     if (rows.length < k.rows[0] || rows.length > k.rows[1]) say('줄이 ' + rows.length + '개예요. ' + k.rows.join('~') + '개여야 해요');
     if (c.kind === 'table') {
