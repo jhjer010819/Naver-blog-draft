@@ -2,12 +2,13 @@
 // 사용: node cards/render.js <카드.json> <본문.txt> <결과 폴더>
 // AI를 쓰지 않는다. 무엇을 카드로 만들지는 부르는 쪽(그록봇)이 고르고, 여기서는 검사하고 그리기만 한다.
 const fs = require('fs'), path = require('path');
-const MAX = 4, SIGN = '@워킹맘 김제리';
+const MAX = 15, SIGN = '@워킹맘 김제리';
 const KINDS = {
-  cases: { rows: [3, 5], len: { when: 22, then: 20, more: 26 }, need: ['when', 'then'] },
-  table: { rows: [3, 7], len: {}, need: ['cells'] },
-  steps: { rows: [3, 5], len: { do: 22, more: 30 }, need: ['do'] },
-  split: { rows: [4, 12], len: { text: 16 }, need: ['side', 'text'] },
+  cases: { rows: [2, 6], len: { when: 22, then: 20, more: 26 }, need: ['when', 'then'] },
+  table: { rows: [2, 9], len: {}, need: ['cells'] },
+  steps: { rows: [2, 6], len: { do: 22, more: 30 }, need: ['do'] },
+  split: { rows: [2, 12], len: { text: 16 }, need: ['side', 'text'] },
+  bars: { rows: [2, 7], len: { name: 18, value: 12 }, need: ['name', 'value'] },
   days: { rows: [1, 1], len: { mark: 8 }, need: ['month', 'days', 'mark'] }
 };
 const flat = s => String(s == null ? '' : s).normalize('NFC').replace(/[\u200b\u200c\u200d\ufeff\u00a0]/g, ' ').replace(/\s+/g, ' ').trim();
@@ -16,6 +17,10 @@ const nums = s => (flat(s).match(/\d+(?:[.,:]\d+)*/g) || []).flatMap(n => {
   n = n.replace(/,(?=\d{3}(?!\d))/g, '');
   return /^(\d{4}\.\d{1,2}(\.\d{1,2})?|\d{2}\.\d{2})$/.test(n) ? n.split('.').map(x => String(+x)) : [/^0\d$/.test(n) ? String(+n) : n];
 });
+
+// 막대 길이: 숫자가 딱 하나일 때만. '30만 원대 중반'이나 '1억 2천'은 길이를 정할 수 없다
+const size = v => { const n = flat(v).match(/\d+(?:,\d{3})*(?:\.\d+)?/g) || []; return n.length === 1 ? Number(n[0].replace(/,/g, '')) : NaN; };
+const unit = v => flat(v).replace(/[\d.,\s]/g, '');
 
 /** 틀린 곳을 모두 모아 돌려준다. 비어 있으면 통과. */
 function check(cards, body) {
@@ -39,6 +44,10 @@ function check(cards, body) {
     }
     if (rows.filter(r => r.pick).length > 1) say('강조(pick)는 한 줄만 돼요');
     if (c.kind === 'split' && new Set(rows.map(r => r.side)).size !== 2) say('side는 딱 두 가지여야 해요');
+    if (c.kind === 'bars') {
+      if (rows.some(r => !(size(r.value) > 0))) say('value는 숫자 하나와 단위만 적어요(예: 31,060원). 안 되면 table로 만드세요');
+      else if (new Set(rows.map(r => unit(r.value))).size > 1) say('value의 단위가 서로 달라요. 단위가 같은 것끼리만 막대로 만들어요');
+    }
     rows.forEach((r, j) => {
       const who = (j + 1) + '번째 줄', src = flat(r.src);
       k.need.forEach(f => { if (r[f] == null || r[f] === '' ) say(who + '에 ' + f + '이(가) 없어요'); });
@@ -55,7 +64,7 @@ function check(cards, body) {
         inSrc.forEach(d => { if (!want.includes(d)) say('본문에 있는 ' + mon + '/' + d + '이 days에서 빠졌어요'); });
         return;
       }
-      const shown = c.kind === 'table' ? (r.cells || []).join(' ') : [r.when, r.then, r.more, r.do, r.text].filter(Boolean).join(' ');
+      const shown = c.kind === 'table' ? (r.cells || []).join(' ') : [r.when, r.then, r.more, r.do, r.text, r.name, r.value].filter(Boolean).join(' ');
       nums(shown).forEach(n => { if (!have.includes(n)) say(who + '의 숫자 ' + n + '이(가) 그 줄의 src에 없어요'); });
     });
     const all = nums(text);
@@ -96,6 +105,10 @@ function inner(c) {
     const sides = [...new Set(R.map(r => r.side))];
     return '<div class="halves">' + sides.map((s, i) => `<div class="box half h${i}"><div class="sh">${esc(s)}</div>${R.filter(r => r.side === s).map(r => `<div class="it">${esc(r.text)}</div>`).join('')}</div>`).join('') + '</div>';
   }
+  if (c.kind === 'bars') {
+    const top = Math.max(...R.map(r => size(r.value))), some = R.some(r => r.pick);
+    return '<div class="box bars">' + R.map(r => `<div class="bar${some && !r.pick ? ' dim' : ''}"><div class="nm">${esc(r.name)}</div><div class="ln"><i style="width:${(size(r.value) / top * 100).toFixed(1)}%"></i><b>${esc(r.value)}</b></div></div>`).join('') + '</div>';
+  }
   if (c.kind === 'table') return `<div class="box"><table class="n${c.head.length}"><tr>${c.head.map(h => `<th>${esc(h)}</th>`).join('')}</tr>${R.map(r => `<tr class="${on(r)}">${r.cells.map(x => `<td>${esc(x)}</td>`).join('')}</tr>`).join('')}</table></div>`;
   const r = R[0], [y, m] = r.month.split('-').map(Number), first = new Date(Date.UTC(y, m - 1, 1)).getUTCDay(), last = new Date(Date.UTC(y, m, 0)).getUTCDate();
   let cells = '';
@@ -108,18 +121,19 @@ function page(c, k) {
   return `<!doctype html><meta charset="utf-8"><style>@font-face{font-family:P;src:url(data:font/woff2;base64,${font}) format("woff2");font-weight:45 920}${fs.readFileSync(path.join(__dirname, 'card.css'), 'utf8')}</style><div class="card" style="${['bg', 'head', 'line', 'key', 'ink', 'sub', 'hl'].map(x => '--' + x + ':' + k[x]).join(';')}">${c.top ? `<div class="top">${esc(c.top)}</div>` : ''}<h1>${esc(c.title)}</h1>${inner(c)}${c.point ? `<div class="point"><span><b>${esc(c.point.mark)}</b>${c.point.rest ? ' ' + esc(c.point.rest) : ''}</span></div>` : ''}<div class="foot">${SIGN}</div></div>`;
 }
 
-async function draw(cards, dir) {
+/** good: 그릴 카드 번호들. 넘치는 카드는 지우고 이유를 돌려준다 */
+async function draw(cards, dir, good) {
   const { chromium } = require(process.env.PW || 'playwright-core');
   const b = await chromium.launch(process.env.CHROME ? { executablePath: process.env.CHROME } : process.env.PW ? {} : { channel: 'chrome' });
   const bad = [], pal = colors(path.basename(dir));
   try {
     const p = await b.newPage({ viewport: { width: 1080, height: 600 } });
-    for (let i = 0; i < cards.length; i++) {
+    for (const i of good) {
       await p.setContent(page(cards[i], pal[i % pal.length])); await p.evaluate(() => document.fonts.ready);
       // 형광 한 줄은 한 줄에 들어가는 가장 큰 크기로 (78~62px)
       await p.evaluate(() => { const e = document.querySelector('.point'); if (!e) return; const s = e.firstElementChild; for (let z = 78; z >= 62; z -= 2) { e.style.fontSize = z + 'px'; if (s.offsetWidth <= e.clientWidth) return; } e.classList.add('wrap'); });
       const wide = await p.evaluate(() => [...document.querySelectorAll('.card *')].filter(e => e.scrollWidth > e.clientWidth + 1 && getComputedStyle(e).display !== 'inline' || e.getBoundingClientRect().right > 1080).map(e => e.textContent.slice(0, 30)));
-      if (wide.length) bad.push((i + 1) + '번 카드: 글자가 칸을 넘쳐요: ' + wide[0]);
+      if (wide.length) { bad.push((i + 1) + '번 카드: 글자가 칸을 넘쳐요: ' + wide[0]); continue; }
       await p.screenshot({ path: path.join(dir, (i + 1) + '.png'), fullPage: true });
     }
   } finally { await b.close(); }
@@ -127,13 +141,16 @@ async function draw(cards, dir) {
 }
 
 async function main(a) {
-  let cards, bad; fs.mkdirSync(a[2], { recursive: true });
+  let cards = [], bad, good = []; fs.mkdirSync(a[2], { recursive: true });
   try { cards = JSON.parse(fs.readFileSync(a[0], 'utf8')); bad = check(cards, fs.readFileSync(a[1], 'utf8')); } catch (e) { bad = ['카드 내용을 읽지 못했어요: ' + e.message]; }
-  if (!bad.length && cards.length) bad = await draw(cards, a[2]);
-  if (bad.length) fs.readdirSync(a[2]).filter(f => /^\d+\.png$/.test(f)).forEach(f => fs.unlinkSync(path.join(a[2], f)));
-  const out = { ok: !bad.length, errors: bad, cards: bad.length ? [] : cards.map((c, i) => ({ file: (i + 1) + '.png', after: flat(c.after) })) };
+  // 틀린 카드가 있어도 나머지는 그린다
+  const of = m => { const x = /^(\d+)번 카드/.exec(m); return x ? x[1] - 1 : -1; };
+  const ok = i => !bad.some(m => of(m) === i);
+  if (!bad.some(m => of(m) < 0)) good = cards.map((c, i) => i).filter(ok);
+  if (good.length) { bad = bad.concat(await draw(cards, a[2], good)); good = good.filter(ok); }
+  const out = { ok: !bad.length, errors: bad, cards: good.map(i => ({ file: (i + 1) + '.png', title: flat(cards[i].title), after: flat(cards[i].after) })) };
   fs.writeFileSync(path.join(a[2], 'result.json'), JSON.stringify(out, null, 1) + '\n');
-  console.log(out.ok ? '만든 카드 ' + out.cards.length + '장' : bad.join('\n'));
+  console.log(['만든 카드 ' + good.length + '장'].concat(bad).join('\n'));
 }
 module.exports = { check, colors, COLORS };
 if (require.main === module) main(process.argv.slice(2)).catch(e => { console.error(e); process.exit(1); });
